@@ -1,0 +1,40 @@
+# Dry run only. The schedule is commented out so this does not run on its
+# own, and the command does not pass --apply, so it cannot write prices.
+#
+# To turn it on later:
+# 1. Run supabase/migrations/20261207223000_add_events_price_phase.sql
+# 2. Add repository secrets SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY
+# 3. Uncomment the schedule below
+# 4. Change the npm command to `npm run prices:check -- --apply` only when
+#    writes are wanted. Until that flag is added, the job stays a dry run.
+name: Ticket price check
+
+on:
+  workflow_dispatch:
+  # schedule:
+  #   - cron: "0 */3 * * *"
+
+jobs:
+  prices-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Dry-run price check
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: npm run prices:check
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: price-check-report
+          path: |
+            scripts/output/price-check.json
+            scripts/output/price-check.md
+          if-no-files-found: ignore

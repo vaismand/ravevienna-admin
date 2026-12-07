@@ -6,6 +6,10 @@ import {
 } from './lineupDjEnsure';
 import { formatPostgrestError } from './supabaseErrors';
 import { withoutPromotedFlag } from './eventPromoted';
+import {
+  isMissingPriceSourceColumn,
+  withoutPriceSource,
+} from './priceSource';
 import { normalizeVsLineupEntry } from '../../scripts/lib/lineupArtists';
 import type { DraftEvent } from '../types/database';
 
@@ -120,6 +124,7 @@ export function buildPublishedEventPayload(draft: DraftEvent) {
     external_url: draft.external_url,
     external_id: draft.external_id,
     draft_event_id: draft.id,
+    ...(draft.price_source === 'manual' ? { price_source: 'manual' as const } : {}),
   };
 }
 
@@ -197,32 +202,34 @@ export async function publishDraftRecord(
 
   if (findError) throw new Error(formatPostgrestError(findError));
 
-  let eventId: string;
-
-  if (existing?.id) {
-    const { error: updateError } = await client
-      .from('events')
-      .update(payload)
-      .eq('id', existing.id);
-
-    if (updateError) throw new Error(formatPostgrestError(updateError));
-    eventId = existing.id as string;
-  } else {
+  const writeEvent = async (body: typeof payload) => {
+    if (existing?.id) {
+      const { error: updateError } = await client
+        .from('events')
+        .update(body)
+        .eq('id', existing.id);
+      return { id: existing.id as string, error: updateError };
+    }
     const { data: inserted, error: insertError } = await client
       .from('events')
-      .insert(payload)
+      .insert(body)
       .select('id')
       .single();
+    return { id: (inserted?.id as string | undefined) ?? '', error: insertError };
+  };
 
-    if (insertError || !inserted?.id) {
-      throw new Error(
-        insertError
-          ? formatPostgrestError(insertError)
-          : 'Publish did not return an event id.',
-      );
-    }
-    eventId = inserted.id as string;
+  let written = await writeEvent(payload);
+  if (written.error && isMissingPriceSourceColumn(written.error)) {
+    written = await writeEvent(withoutPriceSource(payload));
   }
+  if (written.error || !written.id) {
+    throw new Error(
+      written.error
+        ? formatPostgrestError(written.error)
+        : 'Publish did not return an event id.',
+    );
+  }
+  const eventId = written.id;
 
   const djs = await ensureDjsFromLineup(client, lineup, payload.genres);
   const djIds = await resolveLineupDjIds(client, lineup);

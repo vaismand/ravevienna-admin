@@ -1,3 +1,9 @@
+import {
+  isMissingPriceSourceColumn,
+  linkedEventPricePatch,
+  parseAdminPrice,
+  withoutPriceSource,
+} from './priceSource';
 import { withSoldOutManual } from './soldOutManual';
 import {
   TICKETSWAP_URL_MANUAL_KEY,
@@ -21,11 +27,7 @@ import type {
 } from '../types/database';
 
 function parsePrice(value: string): number | null {
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  const normalized = trimmed.replace(/[^\d.,-]/g, '').replace(',', '.');
-  const parsed = Number(normalized);
-  return Number.isFinite(parsed) ? parsed : null;
+  return parseAdminPrice(value);
 }
 
 export function formDataToUpdatePayload(data: DraftEventFormData) {
@@ -69,25 +71,38 @@ export async function createDraftEvent(
 ): Promise<{ event: DraftEvent; djs: EnsureLineupDjsResult | null }> {
   const externalId = `manual-${crypto.randomUUID()}`;
 
-  const { data: row, error } = await supabase
+  const insertRow = {
+    ...formDataToUpdatePayload(data),
+    source_id: sourceId,
+    external_id: externalId,
+    status: initialStatus,
+    confidence: 1,
+    ...(parsePrice(data.price) != null ? { price_source: 'manual' as const } : {}),
+    raw_data: {
+      manual: true,
+      created_at: new Date().toISOString(),
+      ...(data.sold_out ? { sold_out_manual: true } : {}),
+      ...(data.ticketswap_url.trim()
+        ? { [TICKETSWAP_URL_MANUAL_KEY]: true }
+        : {}),
+    },
+  };
+
+  let { data: row, error } = await supabase
     .from('draft_events')
-    .insert({
-      ...formDataToUpdatePayload(data),
-      source_id: sourceId,
-      external_id: externalId,
-      status: initialStatus,
-      confidence: 1,
-      raw_data: {
-        manual: true,
-        created_at: new Date().toISOString(),
-        ...(data.sold_out ? { sold_out_manual: true } : {}),
-        ...(data.ticketswap_url.trim()
-          ? { [TICKETSWAP_URL_MANUAL_KEY]: true }
-          : {}),
-      },
-    })
+    .insert(insertRow)
     .select('*')
     .single();
+
+  if (error && isMissingPriceSourceColumn(error)) {
+    const retry = await supabase
+      .from('draft_events')
+      .insert(withoutPriceSource(insertRow))
+      .select('*')
+      .single();
+    row = retry.data;
+    error = retry.error;
+  }
 
   if (error) throw new Error(formatPostgrestError(error));
 
@@ -108,9 +123,11 @@ export async function saveDraftEvent(
     rawData?: Record<string, unknown> | null;
     soldOutChanged?: boolean;
     ticketswapChanged?: boolean;
+    priceChanged?: boolean;
   },
 ): Promise<void> {
   const payload: Record<string, unknown> = formDataToUpdatePayload(data);
+  if (options?.priceChanged) payload.price_source = 'manual';
   if (options?.soldOutChanged || options?.ticketswapChanged) {
     let raw = options.rawData ?? {};
     if (options.soldOutChanged) raw = withSoldOutManual(raw);
@@ -123,21 +140,36 @@ export async function saveDraftEvent(
     .update(payload)
     .eq('id', id);
 
-  if (error) throw new Error(formatPostgrestError(error));
+  if (error) {
+    if (!isMissingPriceSourceColumn(error)) {
+      throw new Error(formatPostgrestError(error));
+    }
+    const { error: retryError } = await supabase
+      .from('draft_events')
+      .update(withoutPriceSource(payload))
+      .eq('id', id);
+    if (retryError) throw new Error(formatPostgrestError(retryError));
+  }
 
   if (!options?.sourceId || !options.externalId) return;
 
+  const eventPatch = linkedEventPricePatch(data, options.priceChanged === true);
   const { error: eventError } = await supabase
     .from('events')
-    .update({
-      sold_out: data.sold_out === true,
-      ticketswap_url: data.ticketswap_url.trim() || null,
-      updated_at: new Date().toISOString(),
-    })
+    .update(eventPatch)
     .eq('source_id', options.sourceId)
     .eq('external_id', options.externalId);
 
-  if (eventError) throw new Error(formatPostgrestError(eventError));
+  if (!eventError) return;
+  if (!isMissingPriceSourceColumn(eventError)) {
+    throw new Error(formatPostgrestError(eventError));
+  }
+  const { error: retryError } = await supabase
+    .from('events')
+    .update(withoutPriceSource(eventPatch))
+    .eq('source_id', options.sourceId)
+    .eq('external_id', options.externalId);
+  if (retryError) throw new Error(formatPostgrestError(retryError));
 }
 
 export async function updateDraftStatus(

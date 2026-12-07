@@ -49,6 +49,10 @@ export interface DraftEvent {
   image_url: string | null;
   external_url: string | null;
   external_id: string | null;
+  /** Absent until the price-phase migration runs. `checker` or `manual`. */
+  price_tier?: string | null;
+  price_checked_at?: string | null;
+  price_source?: string | null;
   status: ReviewStatus;
   confidence: number | null;
   raw_data: Record<string, unknown> | null;
@@ -74,6 +78,10 @@ export interface Event {
   external_url: string | null;
   external_id: string | null;
   draft_event_id?: string | null;
+  /** Absent until the price-phase migration runs. `checker` or `manual`. */
+  price_tier?: string | null;
+  price_checked_at?: string | null;
+  price_source?: string | null;
   /** Manual Tonight pin. Absent until the is_promoted migration runs. */
   is_promoted?: boolean;
   created_at?: string;
