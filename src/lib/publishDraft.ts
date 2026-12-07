@@ -6,7 +6,10 @@ import {
 } from './lineupDjEnsure';
 import { formatPostgrestError } from './supabaseErrors';
 import { withoutPromotedFlag } from './eventPromoted';
-import { normalizeVsLineupEntry } from '../../scripts/lib/lineupArtists';
+import {
+  normalizeVsLineupEntry,
+  stripLineupSetMarkers,
+} from '../../scripts/lib/lineupArtists';
 import type { DraftEvent } from '../types/database';
 
 /**
@@ -32,6 +35,7 @@ export function genresJsonToTextArray(genres: unknown): string[] {
  * `[MAINFLOOR]`-style stage markers stay in the array; DJ import skips them later.
  * `vs.` / `versus` are rewritten to `vs` so `X vs Y` stays one row.
  * `X b2b Y` is left as one row too. Member DJs are linked separately.
+ * Live-set notes and country tags are removed. A row that is only "Live" stays.
  */
 export function lineupToTextArray(lineup: unknown): string[] {
   if (lineup == null) return [];
@@ -39,7 +43,7 @@ export function lineupToTextArray(lineup: unknown): string[] {
   if (Array.isArray(lineup)) {
     return lineup
       .filter((item): item is string => typeof item === 'string')
-      .map((item) => normalizeVsLineupEntry(item))
+      .map((item) => normalizeVsLineupEntry(stripLineupSetMarkers(item)))
       .filter(Boolean);
   }
 
@@ -54,7 +58,7 @@ export function lineupToTextArray(lineup: unknown): string[] {
         // Fall through and treat the string as a single name.
       }
     }
-    const entry = normalizeVsLineupEntry(trimmed);
+    const entry = normalizeVsLineupEntry(stripLineupSetMarkers(trimmed));
     return entry ? [entry] : [];
   }
 

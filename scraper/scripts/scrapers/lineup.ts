@@ -1,7 +1,10 @@
 import {
   hasHardLineupSeparator,
   isLineupFloorLabel,
+  isWholeLineupMarker,
   lineupEntriesForStorage,
+  normalizeLineupArtistName,
+  stripLineupSetMarkers,
 } from "../../../scripts/lib/lineupArtists.ts";
 
 const LINEUP_HEADER_REGEX =
@@ -230,28 +233,64 @@ function stripLabelSuffix(name: string): string {
   return name;
 }
 
-function cleanArtistToken(value: string): string | null {
+/** A bracketed room row is its own lineup element, not a note to delete. */
+function isBracketedRoomTag(value: string): boolean {
+  const inner = value.match(/^\[([^\]]+)\]$/)?.[1]?.trim() ?? "";
+  if (!inner) return false;
+  if (/^(?:live(?:\s*set)?|liveset|dj\s*set|hybrid|live\s*act)$/i.test(inner)) {
+    return false;
+  }
+  if (/^[A-Za-z]{2}$/.test(inner)) return false;
+  return (
+    new RegExp(ROOM_CORE, "i").test(inner) ||
+    /\b(?:hosted\s+by|floor|stage|keller|b[uü]hne)\b/i.test(inner)
+  );
+}
+
+/**
+ * One stored lineup token. Parenthetical notes already come off below.
+ * After that, live-set words and country tags come off too.
+ * "[MAINFLOOR]" stays a room row. "A b2b B" stays one token.
+ * A token that is only "Live", or only the note, is kept.
+ */
+export function cleanArtistToken(value: string): string | null {
   const cut = value.split(
     /\b(?:entry|doors?|box\s+office|pre[\s-]*sale|presale|tickets?)\b/i
   )[0] ?? "";
 
-  const name = stripLabelSuffix(
-    stripDecorations(cut)
-      .replace(/@[A-Za-z0-9._]+/g, " ")
-      .replace(/\[[^\]]*\]/g, " ")
-      .replace(/\([^)]*\)/g, " ")
-      .replace(/^(?:hosted\s+by\s*:?\s*)/i, "")
-      .replace(/\s+w\/\s*$/i, "")
-      .replace(/^[\s\-–—*|:;/\\+]+/, "")
-      .replace(/[\s|:/\\.,¿?]+$/g, "")
-      .replace(/\s+/g, " ")
-      .trim(),
+  const decorated = normalizeLineupArtistName(
+    stripDecorations(cut).replace(/@[A-Za-z0-9._]+/g, " "),
   );
+  if (isBracketedRoomTag(decorated)) return decorated;
+
+  const stripped = stripLineupSetMarkers(
+    stripLabelSuffix(
+      decorated
+        .replace(/\[[^\]]*\]/g, " ")
+        .replace(/\([^)]*\)/g, " ")
+        .replace(/^(?:hosted\s+by\s*:?\s*)/i, "")
+        .replace(/\s+w\/\s*$/i, "")
+        .replace(/^[\s\-–—*|:;/\\+]+/, "")
+        .replace(/[\s|:/\\.,¿?]+$/g, "")
+        .replace(/\s+/g, " ")
+        .trim(),
+    ),
+  );
+  // The note was the whole name. Keep it instead of storing nothing.
+  const name = stripped || (isWholeLineupMarker(decorated) ? decorated : "");
 
   if (!name) return null;
-  if (isLineupFloorLabel(name)) return null;
+  if (isLineupFloorLabel(name) && !isWholeLineupMarker(decorated)) return null;
   if (name.startsWith("[") && name.endsWith("]")) return name;
-  if (name.length < MIN_ARTIST_LENGTH || name.length > MAX_ARTIST_LENGTH) {
+  // "X (DJ set)" is still a name. A lineup row that is only "X" is not.
+  const markerLeftAShortName =
+    name.length < MIN_ARTIST_LENGTH &&
+    decorated.length > name.length &&
+    /[\p{L}\p{N}]/u.test(name);
+  if (
+    name.length > MAX_ARTIST_LENGTH ||
+    (name.length < MIN_ARTIST_LENGTH && !markerLeftAShortName)
+  ) {
     return null;
   }
 
@@ -264,7 +303,7 @@ function cleanArtistToken(value: string): string | null {
   if (/^\(?a\s*-\s*z\)?:?$/i.test(name)) return null;
   if (/^https?:\/\//i.test(name)) return null;
   if (/^\d+$/.test(name)) return null;
-  if (/^(?:vienna debut|live|tba|tbc|residents?)$/i.test(name)) return null;
+  if (/^(?:vienna debut|tba|tbc|residents?)$/i.test(name)) return null;
   if (/\bresidents?\b/i.test(name) && name.split(/\s+/).length <= 4) return null;
   if (/^[\p{So}\p{Sk}\p{P}\p{Z}█▓▒░■□●○]+$/u.test(name)) return null;
   if (/^\d{1,2}[:.]\d{2}/.test(name)) return null;

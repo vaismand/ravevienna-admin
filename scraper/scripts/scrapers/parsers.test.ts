@@ -6,12 +6,19 @@ import { fileURLToPath } from "node:url";
 
 import * as cheerio from "cheerio";
 
-import { splitLineupCollaborations } from "../../../scripts/lib/lineupArtists.ts";
 import { isPastViennaDate } from "../../../scripts/lib/dates.ts";
+import { splitLineupCollaborations } from "../../../scripts/lib/lineupArtists.ts";
+import { parseLineupText } from "../../../src/lib/lineup.ts";
+import { lineupToTextArray } from "../../../src/lib/publishDraft.ts";
 import { readArenaRelevanceFromHtml } from "./arena.ts";
 import { isSameEvent, matchVenueId } from "./eventMatch.ts";
 import { readFluccDescription } from "./flucc.ts";
-import { extractLineup, htmlToStructuredText, normalizeLineupNames } from "./lineup.ts";
+import {
+  cleanArtistToken,
+  extractLineup,
+  htmlToStructuredText,
+  normalizeLineupNames,
+} from "./lineup.ts";
 import { chooseLoftImage, loftLineupText } from "./theLoft.ts";
 import { parseRaEventListings } from "./raParse.ts";
 import { parseSassLineupHtml } from "./sass.ts";
@@ -21,6 +28,67 @@ const fixtures = join(dirname(fileURLToPath(import.meta.url)), "fixtures");
 function fixture(name: string): string {
   return readFileSync(join(fixtures, name), "utf8");
 }
+
+describe("cleanArtistToken strips set markers", () => {
+  it("drops live-set notes and country tags, and keeps real names", () => {
+    assert.equal(cleanArtistToken("SUBURBASS Live (FR)"), "SUBURBASS");
+    assert.equal(cleanArtistToken("ADAM VANDAL (live)"), "ADAM VANDAL");
+    assert.equal(cleanArtistToken("FOATWENTI3 Live"), "FOATWENTI3");
+    assert.equal(cleanArtistToken("X (DJ set)"), "X");
+    assert.equal(cleanArtistToken("Y (hybrid)"), "Y");
+    assert.equal(cleanArtistToken("X"), null);
+    assert.equal(cleanArtistToken("Z (live act)"), "Z");
+    assert.equal(cleanArtistToken("NAME [CZ]"), "NAME");
+    assert.equal(cleanArtistToken("NAME (AT)"), "NAME");
+    assert.equal(cleanArtistToken("W [LIVE SET]"), "W");
+    assert.equal(cleanArtistToken("Live"), "Live");
+    assert.equal(cleanArtistToken("(live)"), "(live)");
+    assert.equal(cleanArtistToken("Oliver"), "Oliver");
+    assert.equal(cleanArtistToken("Livet"), "Livet");
+    assert.equal(cleanArtistToken("Oliver (live)"), "Oliver");
+    assert.equal(cleanArtistToken("[MAINFLOOR]"), "[MAINFLOOR]");
+    assert.equal(
+      cleanArtistToken("[KITCHEN hosted by LuvAffair]"),
+      "[KITCHEN hosted by LuvAffair]",
+    );
+    assert.equal(cleanArtistToken("A b2b B (live)"), "A b2b B");
+    assert.equal(cleanArtistToken("Left vs Right (live)"), "Left vs Right");
+  });
+
+  it("uses the same cleaner when a lineup string is saved or published", () => {
+    const rows = "SUBURBASS Live (FR)\n[MAINFLOOR]\nA b2b B (live)\nLive\nOliver";
+    const stored = [
+      "SUBURBASS",
+      "[MAINFLOOR]",
+      "A b2b B",
+      "Live",
+      "Oliver",
+    ];
+    assert.deepEqual(parseLineupText(rows), stored);
+    assert.deepEqual(lineupToTextArray(stored.concat(["Y (hybrid)", "FOATWENTI3 Live"])), [
+      ...stored,
+      "Y",
+      "FOATWENTI3",
+    ]);
+    assert.deepEqual(lineupToTextArray("ADAM VANDAL (live)"), ["ADAM VANDAL"]);
+  });
+
+  it("still splits a real b2b pair after the note is gone", () => {
+    assert.deepEqual(normalizeLineupNames(["Rantom b2b SODA (live)"]), [
+      "Rantom",
+      "SODA",
+    ]);
+    assert.deepEqual(normalizeLineupNames(["Left vs Right (live)"]), [
+      "Left vs Right",
+    ]);
+    assert.deepEqual(
+      extractLineup(
+        "Lineup:\nSUBURBASS Live (FR)\nADAM VANDAL (live)\nFOATWENTI3 Live\nOliver\nLivet",
+      ),
+      ["SUBURBASS", "ADAM VANDAL", "FOATWENTI3", "Oliver", "Livet"],
+    );
+  });
+});
 
 describe("shared lineup normalization", () => {
   it("splits b2b, B2B, vs and a clear x, and keeps real names", () => {
