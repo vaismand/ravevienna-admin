@@ -102,6 +102,7 @@ npm run prices:check
 npm run prices:check -- --limit 10
 npm run prices:check -- --url https://zuckerwatt.ticket.io/8EYfX8ZC/
 npm run prices:check -- --apply
+npm run prices:check -- --apply --within-days 7
 ```
 
 A dry run is the default. It writes `scripts/output/price-check.json` and `price-check.md`. It does not update the database. `--apply` first writes a snapshot and a rollback SQL file under `scripts/output/`, then updates rows.
@@ -140,7 +141,7 @@ Writes go to `events` and to the linked draft (`draft_events.id = events.draft_e
 3. Save a trimmed HTML fixture under `scripts/lib/priceCheck/fixtures/` and cover it in `scripts/lib/priceCheck.test.ts`.
 4. Unknown hosts stay skipped until that parser exists.
 
-`.github/workflows/price-check.yml` is committed with the 3-hour schedule commented out. The job runs `npm run prices:check` with no `--apply`. It needs repository secrets `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` (the same values as `.env.scripts`). Uncomment the schedule only when those secrets exist. Add `--apply` only after the migration has been run and a dry-run report looks right.
+`.github/workflows/price-check.yml` runs every hour in UTC. On hours 0, 3, 6, 9, 12, 15, 18, and 21 it applies to every upcoming event. On the other hours it applies only to events from today through 7 days ahead (`--within-days 7`). The manual "Run workflow" button is a dry run unless "dry_run" is turned off. The job uploads `scripts/output/price-check*` (the report, and the snapshot and rollback SQL when `--apply` wrote any). It needs repository secrets `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` (the same values as `.env.scripts`). If either secret is missing, the job prints that and skips without failing. `--within-days N` is also available on the CLI.
 
 ## Database tables used
 

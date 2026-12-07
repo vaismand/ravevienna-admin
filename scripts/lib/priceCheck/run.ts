@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
-import { getViennaDateKey } from "../dates.ts";
+import { addCalendarDays, getViennaDateKey, toDateKey } from "../dates.ts";
 import { loadScriptEnv } from "../loadEnv.ts";
 import { RequestPacer } from "../responseCache.ts";
 import { fetchTicketPage } from "./fetchTicketPage.ts";
@@ -293,6 +293,8 @@ async function mapPool<T, R>(
 export type RunPriceCheckOptions = {
   dryRun?: boolean;
   limit?: number | null;
+  /** Include events from today through this many days ahead, inclusive. */
+  withinDays?: number | null;
   ids?: string[];
   outputDir?: string | null;
   concurrency?: number;
@@ -333,6 +335,14 @@ export async function runPriceCheck(options: RunPriceCheckOptions = {}): Promise
   }
 
   let events = sourceRows.filter((row) => row.ticket_url?.trim());
+  if (options.withinDays != null && (options.ids ?? []).length === 0) {
+    const end = addCalendarDays(today, options.withinDays);
+    events = events.filter((row) => {
+      if (!row.event_date) return false;
+      const key = toDateKey(row.event_date);
+      return key >= today && key <= end;
+    });
+  }
   events.sort((left, right) => {
     const byDate = (left.event_date ?? "").localeCompare(right.event_date ?? "");
     if (byDate !== 0) return byDate;

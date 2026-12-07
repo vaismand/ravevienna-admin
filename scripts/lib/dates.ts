@@ -41,6 +41,18 @@ export function toDateKey(dateString: string): string {
   return getTodayDateKey(parsed);
 }
 
+/** Add calendar days to a YYYY-MM-DD key. The result stays a calendar date. */
+export function addCalendarDays(dateKey: string, days: number): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateKey.trim());
+  if (!match) return dateKey;
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  date.setUTCDate(date.getUTCDate() + days);
+  const year = date.getUTCFullYear();
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(date.getUTCDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
 export function parseDateKey(dateKey: string): Date {
   const [year, month, day] = dateKey.split("-").map(Number);
   const date = new Date(year, month - 1, day);
