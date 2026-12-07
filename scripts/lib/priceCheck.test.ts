@@ -17,7 +17,7 @@ import {
   renderRollbackSql,
   sqlLiteral,
 } from "./priceCheck/plan.ts";
-import { parseShopHtml, readJsonLdTiers } from "./priceCheck/parseShop.ts";
+import { isSignUpConditionalTier, parseShopHtml, readJsonLdTiers, summarizeTiers } from "./priceCheck/parseShop.ts";
 import { findEventjetShopUrl, isTicketIoIndex, shopForUrl } from "./priceCheck/shops.ts";
 import { runPriceCheck } from "./priceCheck/run.ts";
 import type { EventPriceRow, PricePhaseColumns } from "./priceCheck/types.ts";
@@ -137,12 +137,15 @@ describe("ticket.io parser", () => {
 });
 
 describe("Eventjet parser", () => {
-  it("prices the cheapest tier still on sale and keeps its name", () => {
+  it("prices the public tier and skips the newsletter price", () => {
     const reading = parseShopHtml("eventjet", html("eventjet-fplus.html"));
-    assert.equal(reading.price, 18);
-    assert.equal(reading.tierName, "VVK - Regulär (bei Anmeldung des Newsletters)");
+    assert.equal(reading.price, 20);
+    assert.equal(reading.tierName, "VVK - Regulär (ohne Newsletter)");
     assert.equal(reading.allSoldOut, false);
-    assert.equal(reading.tiers.find((tier) => tier.price === 14)?.state, "sold_out");
+    assert.equal(
+      reading.tiers.some((tier) => /newsletter/i.test(tier.name ?? "") && !/ohne\s+newsletter/i.test(tier.name ?? "")),
+      false,
+    );
   });
 
   it("is sold out when every Eventjet tier is Ausverkauft or Sold out", () => {
@@ -157,6 +160,41 @@ describe("Eventjet parser", () => {
     assert.equal(reading.tierName, "Same Day Ticket");
     assert.equal(reading.allSoldOut, false);
     assert.equal(reading.tiers.find((tier) => tier.name === "Early Bird Ticket")?.state, "sold_out");
+  });
+});
+
+describe("sign-up conditional tiers", () => {
+  it("skips newsletter, member, and guest-list tiers and keeps student tiers", () => {
+    assert.equal(isSignUpConditionalTier("bei Anmeldung des Newsletters"), true);
+    assert.equal(isSignUpConditionalTier("Newsletter"), true);
+    assert.equal(isSignUpConditionalTier("Regular (Newsletter Abo)"), true);
+    assert.equal(isSignUpConditionalTier("Member"), true);
+    assert.equal(isSignUpConditionalTier("Mitglieder"), true);
+    assert.equal(isSignUpConditionalTier("Gästeliste"), true);
+    assert.equal(isSignUpConditionalTier("guest list"), true);
+    assert.equal(isSignUpConditionalTier("guestlist"), true);
+    assert.equal(isSignUpConditionalTier("VVK - Regulär (ohne Newsletter)"), false);
+    assert.equal(isSignUpConditionalTier("Studenten"), false);
+    assert.equal(isSignUpConditionalTier("student-ID"), false);
+    assert.equal(isSignUpConditionalTier("Student ID"), false);
+
+    const reading = summarizeTiers("eventjet", [
+      { name: "Newsletter", price: 10, state: "on_sale" },
+      { name: "Member", price: 11, state: "on_sale" },
+      { name: "Gästeliste", price: 12, state: "on_sale" },
+      { name: "Studenten", price: 14, state: "on_sale" },
+      { name: "student-ID", price: 15, state: "on_sale" },
+      { name: "Phase 1", price: 20, state: "on_sale" },
+    ]);
+    assert.equal(reading.price, 14);
+    assert.equal(reading.tierName, "Studenten");
+
+    const studentOnly = summarizeTiers("ticket.io", [
+      { name: "Newsletter Ticket", price: 8, state: "on_sale" },
+      { name: "student-ID", price: 16, state: "on_sale" },
+    ]);
+    assert.equal(studentOnly.price, 16);
+    assert.equal(studentOnly.tierName, "student-ID");
   });
 });
 
@@ -479,8 +517,8 @@ describe("dry run", () => {
     });
     const item = report.rows[0];
     assert.equal(item?.status, "update");
-    assert.equal(item?.detectedPrice, 18);
-    assert.equal(item?.tierName, "VVK - Regulär (bei Anmeldung des Newsletters)");
+    assert.equal(item?.detectedPrice, 20);
+    assert.equal(item?.tierName, "VVK - Regulär (ohne Newsletter)");
   });
 });
 

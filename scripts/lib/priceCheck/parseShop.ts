@@ -107,8 +107,28 @@ function dedupeTiers(tiers: ShopTier[]): ShopTier[] {
   return unique;
 }
 
+/**
+ * Sign-up gates are not a public price. Student and student-ID tiers stay.
+ * "ohne Newsletter" / "without newsletter" is the public tier and stays too.
+ */
+export function isSignUpConditionalTier(name: string | null | undefined): boolean {
+  if (!name?.trim()) return false;
+  const value = name.trim();
+  if (
+    /ohne\s+newsletters?\b|without\s+newsletters?\b|no\s+newsletters?\b|non[-\s]?newsletters?\b/i.test(
+      value,
+    )
+  ) {
+    return false;
+  }
+  return /newsletters?\b|mitglied|gästeliste|gaesteliste|guest[\s-]?list|\bmembers?\b/i.test(
+    value,
+  );
+}
+
 export function summarizeTiers(shop: ShopId, tiers: ShopTier[]): ShopReading {
-  const unique = dedupeTiers(tiers);
+  const listed = dedupeTiers(tiers);
+  const unique = listed.filter((tier) => !isSignUpConditionalTier(tier.name));
   const onSale = unique.filter((tier) => tier.state === "on_sale" && tier.price != null);
   const cheapest = [...onSale].sort((left, right) => (left.price ?? 0) - (right.price ?? 0))[0] ?? null;
   const waiting = unique.some((tier) => tier.state === "waiting");
@@ -121,7 +141,7 @@ export function summarizeTiers(shop: ShopId, tiers: ShopTier[]): ShopReading {
     price: cheapest?.price ?? null,
     tierName: cheapest?.name ?? null,
     allSoldOut,
-    parsed: unique.length > 0,
+    parsed: listed.length > 0,
   };
 }
 

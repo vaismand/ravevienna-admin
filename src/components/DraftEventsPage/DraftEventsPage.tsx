@@ -24,6 +24,7 @@ import { parseLineupText } from '../../lib/lineup';
 import { withSoldOutManual } from '../../lib/soldOutManual';
 import { withTicketSwapManual } from '../../lib/ticketswapManual';
 import { validateDraftForm } from '../../lib/draftEventForm';
+import { adminPriceChanged } from '../../lib/priceSource';
 import { matchesPromotedFilter } from '../../lib/eventPromoted';
 import {
   promotedColumnMissingMessage,
@@ -207,12 +208,14 @@ export function DraftEventsPage() {
     const soldOutChanged = data.sold_out !== (event.sold_out === true);
     const ticketswapChanged =
       data.ticketswap_url.trim() !== (event.ticketswap_url ?? '').trim();
+    const priceChanged = adminPriceChanged(event.price, data.price);
     return {
       sourceId: event.source_id,
       externalId: event.external_id,
       rawData: event.raw_data,
       soldOutChanged,
       ticketswapChanged,
+      priceChanged,
     };
   };
 
@@ -262,6 +265,7 @@ export function DraftEventsPage() {
       const merged: DraftEvent = {
         ...editingEvent,
         ...formDataToUpdatePayload(data),
+        ...(options.priceChanged ? { price_source: 'manual' as const } : {}),
         raw_data: rawDataAfterSave(editingEvent, options),
       };
       await syncEventDjsForDraft(
@@ -323,6 +327,7 @@ export function DraftEventsPage() {
       const merged: DraftEvent = {
         ...editingEvent,
         ...formDataToUpdatePayload(data),
+        ...(options.priceChanged ? { price_source: 'manual' as const } : {}),
         raw_data: rawDataAfterSave(editingEvent, options),
       };
       const { eventId, djs } = await publishDraftEvent(merged);
