@@ -10,6 +10,7 @@
  *   npm run prices:check -- --limit 10
  *   npm run prices:check -- --url https://zuckerwatt.ticket.io/8EYfX8ZC/
  *   npm run prices:check -- --apply
+ *   npm run prices:check -- --apply --within-days 7
  *
  * Requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY (.env.scripts), except
  * for `--url`, which only fetches that page. The keys are never printed.
@@ -32,6 +33,7 @@ type CliOptions = {
   help: boolean;
   apply: boolean;
   limit: number | null;
+  withinDays: number | null;
   ids: string[];
   urls: string[];
 };
@@ -41,6 +43,7 @@ function parseArgs(argv: string[]): CliOptions {
     help: false,
     apply: false,
     limit: null,
+    withinDays: null,
     ids: [],
     urls: [],
   };
@@ -60,6 +63,13 @@ function parseArgs(argv: string[]): CliOptions {
         throw new Error("--limit requires a positive integer");
       }
       options.limit = parsed;
+      i += 1;
+    } else if (arg === "--within-days") {
+      const parsed = Number(argv[i + 1]);
+      if (!Number.isInteger(parsed) || parsed < 0) {
+        throw new Error("--within-days requires a whole number of days (0 or more)");
+      }
+      options.withinDays = parsed;
       i += 1;
     } else if (arg === "--id") {
       const id = argv[i + 1]?.trim();
@@ -94,10 +104,13 @@ Usage:
   npm run prices:check -- --id <event-id>
   npm run prices:check -- --url https://exil.ticket.io/ZmV6yZRu/
   npm run prices:check -- --apply
+  npm run prices:check -- --apply --within-days 7
 
 --dry-run   Preview only (default). Writes scripts/output/price-check.json and .md
 --apply     Snapshot rows, write rollback SQL, then update checker-owned prices
 --limit N   Process at most N events
+--within-days N
+            Only events from today through N days ahead (Vienna). Ignored with --id.
 --id        Only this event id. Repeat the flag to pass several. Includes past dates.
 --url       Parse one ticket URL and print it. No database access.
 
@@ -136,6 +149,7 @@ export async function runPriceCheckCli(argv: string[] = process.argv.slice(2)): 
   const report = await runPriceCheck({
     dryRun: !options.apply,
     limit: options.limit,
+    withinDays: options.withinDays,
     ids: options.ids,
     outputDir,
   });

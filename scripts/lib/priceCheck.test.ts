@@ -520,6 +520,32 @@ describe("dry run", () => {
     assert.equal(item?.detectedPrice, 20);
     assert.equal(item?.tierName, "VVK - Regulär (ohne Newsletter)");
   });
+
+  it("limits a run to events inside the day window", async () => {
+    const fetched: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      fetched.push(String(input));
+      return new Response(html("ticketio-zuckerwatt.html"), { status: 200 });
+    };
+    const report = await runPriceCheck({
+      dryRun: true,
+      columns: ready,
+      fetchImpl,
+      minIntervalMs: 0,
+      today: "2026-12-07",
+      withinDays: 7,
+      events: [
+        row({ id: "today", title: "Today", event_date: "2026-12-07", ticket_url: "https://zuckerwatt.ticket.io/today/" }),
+        row({ id: "week", title: "Week", event_date: "2026-12-14", ticket_url: "https://zuckerwatt.ticket.io/week/" }),
+        row({ id: "later", title: "Later", event_date: "2026-12-15", ticket_url: "https://zuckerwatt.ticket.io/later/" }),
+      ],
+    });
+    assert.deepEqual(report.rows.map((item) => item.id), ["today", "week"]);
+    assert.deepEqual(fetched.slice().sort(), [
+      "https://zuckerwatt.ticket.io/today/",
+      "https://zuckerwatt.ticket.io/week/",
+    ]);
+  });
 });
 
 describe("cli", () => {
@@ -527,6 +553,8 @@ describe("cli", () => {
     assert.equal(parseArgs([]).apply, false);
     assert.equal(parseArgs(["--apply"]).apply, true);
     assert.equal(parseArgs(["--limit", "3"]).limit, 3);
+    assert.equal(parseArgs(["--within-days", "7"]).withinDays, 7);
+    assert.throws(() => parseArgs(["--within-days", "-1"]), /within-days/);
     assert.throws(() => parseArgs(["--apply", "--dry-run"]), /not both/);
     assert.throws(() => parseArgs(["--nope"]), /Unknown flag/);
   });

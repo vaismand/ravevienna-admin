@@ -1,18 +1,31 @@
-# Dry run only. The schedule is commented out so this does not run on its
-# own, and the command does not pass --apply, so it cannot write prices.
+# Scheduled price updates. Hours 0, 3, 6, ... UTC check every upcoming event.
+# The other hours check only the next 7 days. Both scheduled modes pass --apply.
 #
-# To turn it on later:
-# 1. Run supabase/migrations/20261207223000_add_events_price_phase.sql
-# 2. Add repository secrets SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY
-# 3. Uncomment the schedule below
-# 4. Change the npm command to `npm run prices:check -- --apply` only when
-#    writes are wanted. Until that flag is added, the job stays a dry run.
+# workflow_dispatch defaults to a dry run. Uncheck "dry_run" to write.
+# Repository secrets: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY.
+# If either secret is missing the job skips and stays green.
 name: Ticket price check
 
 on:
+  schedule:
+    - cron: "0 * * * *"
   workflow_dispatch:
-  # schedule:
-  #   - cron: "0 */3 * * *"
+    inputs:
+      dry_run:
+        description: "Preview only. Leave this on to avoid writing prices."
+        type: boolean
+        default: true
+      within_days:
+        description: "Only events this many days ahead. Leave empty for every upcoming event."
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: price-check
+  cancel-in-progress: false
 
 jobs:
   prices-check:
@@ -25,16 +38,59 @@ jobs:
           node-version: "22"
           cache: npm
       - run: npm ci
-      - name: Dry-run price check
+      - name: Decide whether to run
+        id: mode
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-        run: npm run prices:check
-      - uses: actions/upload-artifact@v4
-        if: always()
+          EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          WITHIN_DAYS: ${{ inputs.within_days }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SUPABASE_URL:-}" ] || [ -z "${SUPABASE_SERVICE_ROLE_KEY:-}" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping price check: add repository secrets SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY."
+            exit 0
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+          extra=""
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ -n "${WITHIN_DAYS}" ]; then
+              if ! [[ "$WITHIN_DAYS" =~ ^[0-9]+$ ]]; then
+                echo "within_days must be a whole number of days."
+                exit 1
+              fi
+              extra="--within-days $WITHIN_DAYS"
+            fi
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "args=$extra" >> "$GITHUB_OUTPUT"
+              echo "Manual dry run."
+            else
+              echo "args=--apply $extra" >> "$GITHUB_OUTPUT"
+              echo "Manual apply."
+            fi
+          else
+            hour=$((10#$(date -u +%H)))
+            if [ $((hour % 3)) -eq 0 ]; then
+              echo "args=--apply" >> "$GITHUB_OUTPUT"
+              echo "Scheduled full apply (UTC hour $hour)."
+            else
+              echo "args=--apply --within-days 7" >> "$GITHUB_OUTPUT"
+              echo "Scheduled apply for the next 7 days (UTC hour $hour)."
+            fi
+          fi
+      - name: Check prices
+        if: steps.mode.outputs.ready == 'true'
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: npm run prices:check -- ${{ steps.mode.outputs.args }}
+      - name: Upload report and rollback
+        if: always() && steps.mode.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
         with:
           name: price-check-report
-          path: |
-            scripts/output/price-check.json
-            scripts/output/price-check.md
+          path: scripts/output/price-check*
           if-no-files-found: ignore
