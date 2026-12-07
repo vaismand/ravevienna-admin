@@ -93,6 +93,53 @@ npm run search:enrich:djs -- --dry-run --limit 10       # SoundCloud + RA search
 
 See [docs/enrich-dj-ra.md](docs/enrich-dj-ra.md) for single-URL RA enrichment.
 
+### Ticket price phases
+
+When an early tier sells out, the event price should move to the next phase (Phase 1, Phase 2, and so on). Ticket shops do not push that change, so `npm run prices:check` polls the ticket page.
+
+```bash
+npm run prices:check
+npm run prices:check -- --limit 10
+npm run prices:check -- --url https://zuckerwatt.ticket.io/8EYfX8ZC/
+npm run prices:check -- --apply
+```
+
+A dry run is the default. It writes `scripts/output/price-check.json` and `price-check.md`. It does not update the database. `--apply` first writes a snapshot and a rollback SQL file under `scripts/output/`, then updates rows.
+
+The checker looks at upcoming rows in `events` that have a `ticket_url`. It fetches each page with a normal browser user agent, a small concurrency limit, a timeout, and one retry. ticket.io shows a short public security check before the ticket list; the script solves that check the same way a browser does, then reads the page.
+
+Supported shops:
+
+- `*.ticket.io` event URLs (for example `sass.ticket.io`, `exil.ticket.io`, `zuckerwatt.ticket.io`). A venue home such as `https://sass.ticket.io/?hideHolder=1` is skipped, because it lists many nights.
+- Eventjet: `shop.eventjet.at`, and `events.eventjet.at` when that page links to a shop event.
+- Tickethead: `events.tickethead.io`.
+
+Any other host is skipped and listed in the report. Parsers prefer embedded ticket data (ticket.io tier rows, Eventjet `serverSideItems`, Tickethead `ticketConfig`) and fall back to schema.org Offer JSON-LD. The price stored is the cheapest tier the shop still sells. A later phase that is not on sale yet is ignored, and it is not treated as sold out. A ticket.io tier that is still selectable, including a time-window ticket such as "Early Raver - 23:59", counts. An Eventjet tier that only asks for a newsletter signup counts too, when the shop marks it available: F*PLUS is €18 with the newsletter and €20 without, so the checker reports €18. A tier whose sale has ended is finished, the same as sold out, so the next phase is used. `sold_out` is set true only when every tier is sold out, and it is never set back to false. A missing price stays null. It is not stored as 0, and the app does not show null as Free.
+
+#### Manual prices
+
+`--apply` writes a price only when this checker owns it, or the price cell is empty.
+
+- `price_source = 'checker'` — the checker may move the price to the next phase.
+- `price_source = 'manual'` — left alone, even if the price cell is empty.
+- `price_source` is null and `price` is filled in — treated as hand-set (that is every price that existed before the migration). Not overwritten.
+- `price_source` is null and `price` is null — the checker may fill it.
+
+The admin form does not set `price_source` yet. After the checker has written a row, a later hand edit in the form does not mark it `manual`, so the next `--apply` can overwrite that edit. Set `price_source` to `manual` on that row (and its draft) when a person should keep the price. Republish copies `price` from the draft and does not change `price_source`.
+
+Before the new columns exist, the same idea uses `price_checked_at`: a filled-in price is hand-set unless that timestamp is already set. `--apply` refuses to write until `supabase/migrations/20261207223000_add_events_price_phase.sql` has been run in the Supabase SQL editor. The matching rollback is `supabase/rollbacks/20261207223000_add_events_price_phase.sql`. This repo does not apply that SQL.
+
+Writes go to `events` and to the linked draft (`draft_events.id = events.draft_event_id`). The rollback file restores `price`, `sold_out`, `price_tier`, `price_checked_at`, `price_source`, and `updated_at`.
+
+#### Adding a shop parser
+
+1. Teach `shopForUrl` in `scripts/lib/priceCheck/shops.ts` to recognize the host.
+2. Add a reader in `scripts/lib/priceCheck/parseShop.ts` that returns tiers with `on_sale`, `sold_out`, or `waiting`, a numeric price, and the tier name. Use JSON-LD when the page has Offer data, and the shop's embedded JSON or HTML when that is what carries the phase name.
+3. Save a trimmed HTML fixture under `scripts/lib/priceCheck/fixtures/` and cover it in `scripts/lib/priceCheck.test.ts`.
+4. Unknown hosts stay skipped until that parser exists.
+
+`.github/workflows/price-check.yml` is committed with the 3-hour schedule commented out. The job runs `npm run prices:check` with no `--apply`. It needs repository secrets `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` (the same values as `.env.scripts`). Uncomment the schedule only when those secrets exist. Add `--apply` only after the migration has been run and a dry-run report looks right.
+
 ## Database tables used
 
 - `draft_events` — scraped and manual drafts for review
