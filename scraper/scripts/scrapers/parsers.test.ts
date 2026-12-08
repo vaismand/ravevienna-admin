@@ -8,10 +8,17 @@ import * as cheerio from "cheerio";
 
 import { splitLineupCollaborations } from "../../../scripts/lib/lineupArtists.ts";
 import { isPastViennaDate } from "../../../scripts/lib/dates.ts";
+import { parseLineupText } from "../../../src/lib/lineup.ts";
+import { lineupToTextArray } from "../../../src/lib/publishDraft.ts";
 import { readArenaRelevanceFromHtml } from "./arena.ts";
 import { isSameEvent, matchVenueId } from "./eventMatch.ts";
 import { readFluccDescription } from "./flucc.ts";
-import { extractLineup, htmlToStructuredText, normalizeLineupNames } from "./lineup.ts";
+import {
+  cleanArtistToken,
+  extractLineup,
+  htmlToStructuredText,
+  normalizeLineupNames,
+} from "./lineup.ts";
 import { chooseLoftImage, loftLineupText } from "./theLoft.ts";
 import { parseRaEventListings } from "./raParse.ts";
 import { parseSassLineupHtml } from "./sass.ts";
@@ -22,8 +29,50 @@ function fixture(name: string): string {
   return readFileSync(join(fixtures, name), "utf8");
 }
 
+describe("cleanArtistToken strips set markers", () => {
+  it("drops live-set notes and country tags, and keeps rooms and billed pairs", () => {
+    assert.equal(cleanArtistToken("SUBURBASS Live (FR)"), "SUBURBASS");
+    assert.equal(cleanArtistToken("ADAM VANDAL (live)"), "ADAM VANDAL");
+    assert.equal(cleanArtistToken("FOATWENTI3 Live"), "FOATWENTI3");
+    assert.equal(cleanArtistToken("X (DJ set)"), "X");
+    assert.equal(cleanArtistToken("Y (hybrid)"), "Y");
+    assert.equal(cleanArtistToken("X"), null);
+    assert.equal(cleanArtistToken("Z (live act)"), "Z");
+    assert.equal(cleanArtistToken("NAME [CZ]"), "NAME");
+    assert.equal(cleanArtistToken("NAME (AT)"), "NAME");
+    assert.equal(cleanArtistToken("W [LIVE SET]"), "W");
+    assert.equal(cleanArtistToken("Live"), "Live");
+    assert.equal(cleanArtistToken("(live)"), "(live)");
+    assert.equal(cleanArtistToken("Oliver"), "Oliver");
+    assert.equal(cleanArtistToken("Livet"), "Livet");
+    assert.equal(cleanArtistToken("Oliver (live)"), "Oliver");
+    assert.equal(cleanArtistToken("[MAINFLOOR]"), "[MAINFLOOR]");
+    assert.equal(
+      cleanArtistToken("[KITCHEN hosted by LuvAffair]"),
+      "[KITCHEN hosted by LuvAffair]",
+    );
+    assert.equal(cleanArtistToken("A b2b B (live)"), "A b2b B");
+    assert.equal(cleanArtistToken("Left vs Right (live)"), "Left vs Right");
+    assert.equal(cleanArtistToken("AKOV f2f MANTA"), "AKOV f2f MANTA");
+    assert.equal(cleanArtistToken("KØ:LAB"), "KØ:LAB");
+    assert.equal(cleanArtistToken("T.B.A."), null);
+    assert.equal(cleanArtistToken("@onlyhandle"), null);
+  });
+
+  it("uses the same cleaner when a lineup string is saved or published", () => {
+    const rows = "SUBURBASS Live (FR)\n[MAINFLOOR]\nA b2b B (live)\nLive\nOliver";
+    const stored = ["SUBURBASS", "[MAINFLOOR]", "A b2b B", "Live", "Oliver"];
+    assert.deepEqual(parseLineupText(rows), stored);
+    assert.deepEqual(
+      lineupToTextArray(stored.concat(["Y (hybrid)", "FOATWENTI3 Live"])),
+      [...stored, "Y", "FOATWENTI3"],
+    );
+    assert.deepEqual(lineupToTextArray("ADAM VANDAL (live)"), ["ADAM VANDAL"]);
+  });
+});
+
 describe("shared lineup normalization", () => {
-  it("splits b2b, B2B, vs and a clear x, and keeps real names", () => {
+  it("splits b2b, B2B, vs and a clear x for DJ linking, and keeps stored pairs whole", () => {
     assert.deepEqual(splitLineupCollaborations("Valenthin b2b SAYA"), [
       "Valenthin",
       "SAYA",
@@ -71,12 +120,10 @@ describe("shared lineup normalization", () => {
         "Jayback vs Delex",
         "Alpha vs Beta",
         "Alpha vs Beta vs Gamma",
-        "Left vs Right",
-        "Third",
+        "Left vs Right b2b Third",
         "VSNS",
         "Elvs",
-        "Rantom",
-        "SODA",
+        "Rantom b2b SODA",
       ],
     );
   });
@@ -96,35 +143,57 @@ describe("shared lineup normalization", () => {
     );
   });
 
-  it("splits a floor that sits in the middle of a one-line bill", () => {
+  it("keeps a floor that sits in the middle of a one-line bill, and keeps b2b together", () => {
     assert.deepEqual(
       extractLineup(
         "Lineup: Oben: WHO IS ELA B2B MARØ, DIZZYDRAY B2B WHO IS ELA¿ Unten: AVO2X B2B ENJA, GOLDI",
       ),
-      ["WHO IS ELA", "MARØ", "DIZZYDRAY", "AVO2X", "ENJA", "GOLDI"],
+      [
+        "[OBEN]",
+        "WHO IS ELA B2B MARØ",
+        "DIZZYDRAY B2B WHO IS ELA",
+        "[UNTEN]",
+        "AVO2X B2B ENJA",
+        "GOLDI",
+      ],
     );
   });
 
-  it("drops a Das Werk floor header that names the genre and promoter", () => {
+  it("keeps a Das Werk floor header that names the genre and promoter", () => {
     assert.deepEqual(
       extractLineup(
         "lineup\n[LASTERFLOOR – HARD TECHNO BY HEKTISCH]\nHektisch\nDimitrios b2b Hagen Wings",
       ),
-      ["Hektisch", "Dimitrios", "Hagen Wings"],
+      [
+        "[LASTERFLOOR – HARD TECHNO BY HEKTISCH]",
+        "Hektisch",
+        "Dimitrios b2b Hagen Wings",
+      ],
+    );
+  });
+
+  it("drops handles and T.B.A. and keeps a glued name", () => {
+    assert.deepEqual(
+      extractLineup(
+        "LINEUP:\n[MAINFLOOR]\nKØ:LAB\nRantom b2b SODA (live)\n@onlyhandle\nT.B.A.\nADAM VANDAL (live)",
+      ),
+      ["[MAINFLOOR]", "KØ:LAB", "Rantom b2b SODA", "ADAM VANDAL"],
     );
   });
 });
 
 describe("Grelle Forelle lineup fixture", () => {
-  it("keeps DJ names and drops rooms, the block header, and label trails", () => {
+  it("keeps DJ names, room tags, and drops the block header and label trails", () => {
     const text = htmlToStructuredText(fixture("grelle-flash-lineup.html"));
     assert.deepEqual(extractLineup(text), [
+      "[MAINFLOOR]",
       "THOMAS SCHUMACHER aka ELEKTROCHEMIE LK",
       "JORO & JOABO",
       "ROKIS",
       "TOM SNOW",
       "MC MARS",
       "MC SPOT",
+      "[KITCHEN BY OUR ALL-STARS]",
       "MARTIN OELZ",
       "ROMEN EST OMEN",
       "HANNEKEN",
@@ -142,8 +211,7 @@ describe("FLUCC lineup fixture", () => {
       "ALET",
       "ARAS",
       "LaLa",
-      "WAL_HALLA",
-      "DJ PARKVERBOT",
+      "WAL_HALLA B2B DJ PARKVERBOT",
     ]);
   });
 });
@@ -166,8 +234,7 @@ describe("The Loft fixture", () => {
       "Stef Davidse",
       "Kjaer",
       "LaLa",
-      "Dimitrios",
-      "Hagen Wings",
+      "Dimitrios b2b Hagen Wings",
     ]);
 
     const image = chooseLoftImage(
@@ -224,8 +291,7 @@ describe("Resident Advisor fixture", () => {
     assert.equal(synergy.raw_data.venue_id, "venue-werk");
     assert.deepEqual(synergy.lineup, [
       "Dimitrios",
-      "Valenthin",
-      "SAYA",
+      "Valenthin b2b SAYA",
       "Camo & Krooked",
     ]);
     assert.equal(

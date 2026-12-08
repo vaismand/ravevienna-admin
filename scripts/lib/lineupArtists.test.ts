@@ -188,7 +188,7 @@ describe("prepareLineupForDjImport", () => {
 });
 
 describe("stored lineup rows", () => {
-  it("keeps a vs pair as one row and writes the token as vs", () => {
+  it("keeps b2b, f2f, and vs as one row and writes the token as vs", () => {
     assert.equal(normalizeVsLineupEntry("HARDCLIP vs. Brandy"), "HARDCLIP vs Brandy");
     assert.equal(normalizeVsLineupEntry("Jayback VS Delex"), "Jayback vs Delex");
     assert.equal(normalizeVsLineupEntry("Alpha versus Beta"), "Alpha vs Beta");
@@ -212,14 +212,12 @@ describe("stored lineup rows", () => {
       "Camo & Krooked vs Someone",
     ]);
     assert.deepEqual(lineupEntriesForStorage("Left vs Right b2b Third"), [
-      "Left vs Right",
-      "Third",
+      "Left vs Right b2b Third",
     ]);
     assert.deepEqual(lineupEntriesForStorage("Alpha b2b Beta b2b Gamma"), [
-      "Alpha",
-      "Beta",
-      "Gamma",
+      "Alpha b2b Beta b2b Gamma",
     ]);
+    assert.deepEqual(lineupEntriesForStorage("AKOV f2f MANTA"), ["AKOV f2f MANTA"]);
     assert.deepEqual(lineupEntriesForStorage("Sub Focus x Dimension"), [
       "Sub Focus",
       "Dimension",

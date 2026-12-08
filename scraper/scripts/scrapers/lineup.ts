@@ -1,7 +1,10 @@
 import {
   hasHardLineupSeparator,
   isLineupFloorLabel,
+  isWholeLineupMarker,
   lineupEntriesForStorage,
+  normalizeLineupArtistName,
+  stripLineupSetMarkers,
 } from "../../../scripts/lib/lineupArtists.ts";
 
 const LINEUP_HEADER_REGEX =
@@ -95,12 +98,44 @@ function stripDecorations(value: string): string {
 
 /** Bracket a room/floor header the way the app's stage markers expect. */
 export function formatRoomTag(label: string): string {
-  const clean = stripDecorations(label).replace(/[:|]+$/g, "").trim();
+  let clean = stripDecorations(label).replace(/[:|]+$/g, "").trim();
+  const wrapped = clean.match(/^\[([^\]]+)\]$/);
+  if (wrapped?.[1]) clean = wrapped[1].trim();
   const hosted = clean.match(/^(.*\S)\s+(hosted\s+by\s+.+)$/i);
   if (hosted?.[1] && hosted[2]) {
     return `[${hosted[1].toUpperCase()} ${hosted[2]}]`;
   }
   return `[${clean.toUpperCase()}]`;
+}
+
+/** A bracketed room row is its own lineup element, not a note to delete. */
+function isBracketedRoomTag(value: string): boolean {
+  const inner = value.match(/^\[([^\]]+)\]$/)?.[1]?.trim() ?? "";
+  if (!inner) return false;
+  if (/^(?:live(?:\s*set)?|liveset|dj\s*set|hybrid|live\s*act)$/i.test(inner)) {
+    return false;
+  }
+  if (/^[A-Za-z]{2}$/.test(inner)) return false;
+  return (
+    new RegExp(ROOM_CORE, "i").test(inner) ||
+    /\b(?:hosted\s+by|floor|stage|keller|b[uü]hne)\b/i.test(inner)
+  );
+}
+
+/**
+ * Room and floor headers become one bracketed lineup row.
+ * A credit that only starts with "hosted by" is still the artists.
+ */
+function storedRoomTag(value: string): string | null {
+  const clean = stripDecorations(value).replace(/[:|]+$/g, "").trim();
+  if (!clean) return null;
+  if (isBracketedRoomTag(clean)) return formatRoomTag(clean);
+  if (/^(?:hosted\s+by)\b/i.test(clean)) return null;
+  if (/^\[[^\]]+\]$/.test(clean)) return null;
+  if (isLineupFloorLabel(clean) || /^floor\s*\d+$/i.test(clean)) {
+    return formatRoomTag(clean);
+  }
+  return null;
 }
 
 function isStopLine(line: string): boolean {
@@ -230,28 +265,50 @@ function stripLabelSuffix(name: string): string {
   return name;
 }
 
-function cleanArtistToken(value: string): string | null {
+/**
+ * One stored lineup token. Room rows stay bracketed. Live-set notes and
+ * country tags come off the name. "A b2b B" stays one token. A token that
+ * is only "Live", or only the note, is kept.
+ */
+export function cleanArtistToken(value: string): string | null {
   const cut = value.split(
     /\b(?:entry|doors?|box\s+office|pre[\s-]*sale|presale|tickets?)\b/i
   )[0] ?? "";
 
-  const name = stripLabelSuffix(
-    stripDecorations(cut)
-      .replace(/@[A-Za-z0-9._]+/g, " ")
-      .replace(/\[[^\]]*\]/g, " ")
-      .replace(/\([^)]*\)/g, " ")
-      .replace(/^(?:hosted\s+by\s*:?\s*)/i, "")
-      .replace(/\s+w\/\s*$/i, "")
-      .replace(/^[\s\-–—*|:;/\\+]+/, "")
-      .replace(/[\s|:/\\.,¿?]+$/g, "")
-      .replace(/\s+/g, " ")
-      .trim(),
+  const decorated = normalizeLineupArtistName(
+    stripDecorations(cut).replace(/@[A-Za-z0-9._]+/g, " "),
   );
+  const room = storedRoomTag(decorated);
+  if (room) return room;
+
+  const stripped = stripLineupSetMarkers(
+    stripLabelSuffix(
+      decorated
+        .replace(/\[[^\]]*\]/g, " ")
+        .replace(/\([^)]*\)/g, " ")
+        .replace(/^(?:hosted\s+by\s*:?\s*)/i, "")
+        .replace(/\s+w\/\s*$/i, "")
+        .replace(/^[\s\-–—*|:;/\\+]+/, "")
+        .replace(/[\s|:/\\.,¿?]+$/g, "")
+        .replace(/\s+/g, " ")
+        .trim(),
+    ),
+  );
+  // The note was the whole name. Keep it instead of storing nothing.
+  const name = stripped || (isWholeLineupMarker(decorated) ? decorated : "");
 
   if (!name) return null;
-  if (isLineupFloorLabel(name)) return null;
+  if (isLineupFloorLabel(name) && !isWholeLineupMarker(decorated)) return null;
   if (name.startsWith("[") && name.endsWith("]")) return name;
-  if (name.length < MIN_ARTIST_LENGTH || name.length > MAX_ARTIST_LENGTH) {
+  // "X (DJ set)" is still a name. A lineup row that is only "X" is not.
+  const markerLeftAShortName =
+    name.length < MIN_ARTIST_LENGTH &&
+    decorated.length > name.length &&
+    /[\p{L}\p{N}]/u.test(name);
+  if (
+    name.length > MAX_ARTIST_LENGTH ||
+    (name.length < MIN_ARTIST_LENGTH && !markerLeftAShortName)
+  ) {
     return null;
   }
 
@@ -264,7 +321,7 @@ function cleanArtistToken(value: string): string | null {
   if (/^\(?a\s*-\s*z\)?:?$/i.test(name)) return null;
   if (/^https?:\/\//i.test(name)) return null;
   if (/^\d+$/.test(name)) return null;
-  if (/^(?:vienna debut|live|tba|tbc|residents?)$/i.test(name)) return null;
+  if (/^(?:vienna debut|tba|tbc|residents?)$/i.test(name)) return null;
   if (/\bresidents?\b/i.test(name) && name.split(/\s+/).length <= 4) return null;
   if (/^[\p{So}\p{Sk}\p{P}\p{Z}█▓▒░■□●○]+$/u.test(name)) return null;
   if (/^\d{1,2}[:.]\d{2}/.test(name)) return null;
@@ -442,27 +499,40 @@ export function htmlToStructuredText(raw: string): string {
 }
 
 /**
- * Drop room headers, unnamed floor markers, and junk, then split billed pairs
- * that are stored as separate rows. `vs` / `vs.` / `versus` stay one row,
- * rewritten as `vs`. `b2b` / `f2f` / `x` / `&` still split. Every source runs
- * its lineup through this so a fix applies everywhere.
+ * One stored lineup row per element. Room and floor headers stay as
+ * bracketed rows. `b2b`, `f2f`, and `vs` stay one row (`vs.` / `versus`
+ * are written as `vs`). `x` and `&` still split when they are two artists.
+ * Live-set notes come off. Handles, T.B.A., and duplicates are dropped.
+ * Every source runs its lineup through this so a fix applies everywhere.
  */
 export function normalizeLineupNames(names: string[]): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
 
+  const add = (name: string) => {
+    const key = name.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    result.push(name);
+  };
+
   for (const raw of names) {
-    if (isLineupFloorLabel(raw)) continue;
     const cleaned = cleanArtistToken(raw);
-    if (!cleaned || isLineupFloorLabel(cleaned)) continue;
+    if (!cleaned) continue;
+    if (isBracketedRoomTag(cleaned)) {
+      add(cleaned);
+      continue;
+    }
 
     for (const artist of lineupEntriesForStorage(cleaned)) {
       const name = cleanArtistToken(artist) ?? artist;
-      if (!name || isLineupFloorLabel(name)) continue;
-      const key = name.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      result.push(name);
+      if (!name) continue;
+      if (isBracketedRoomTag(name)) {
+        add(name);
+        continue;
+      }
+      if (isLineupFloorLabel(name)) continue;
+      add(name);
     }
   }
 
@@ -470,10 +540,10 @@ export function normalizeLineupNames(names: string[]): string[] {
 }
 
 /**
- * Extract DJ names from a lineup section inside event description text.
- * Room and floor headers are removed. b2b / B2B / x / & pairs are split
- * when they are two artists. vs / vs. / versus stay one row, written as
- * `vs`. Event titles are left alone.
+ * Extract a lineup section from event description text.
+ * Room and floor headers stay as their own bracketed rows. b2b, f2f, and
+ * vs stay one row. Handles and T.B.A. are dropped. Event titles are left
+ * alone.
  */
 export function extractLineup(description: string): string[] {
   if (!description?.trim()) {

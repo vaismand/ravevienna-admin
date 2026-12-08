@@ -12,6 +12,7 @@ import {
 } from "./draftRefresh.ts";
 import { isSameEvent, type EventIdentity } from "./scrapers/eventMatch.ts";
 import { planPublishedSoldOutUpdate } from "./soldOutSync.ts";
+import { runSourcesIsolated } from "./scrapeRun.ts";
 import { scrapers } from "./scrapers";
 import { scrapeResidentAdvisor } from "./scrapers/residentAdvisor.ts";
 import type { VenueRow } from "./scrapers/eventMatch.ts";
@@ -202,13 +203,15 @@ async function upsertDraftEvents(
   const { data: liveEvents, error: liveEventsError } = liveEventsResult;
 
   if (existingError) {
-    console.error(`Could not load existing drafts for ${source.name}:`, existingError);
-    return;
+    throw new Error(
+      `Could not load existing drafts for ${source.name}: ${existingError.message}`,
+    );
   }
 
   if (liveEventsError) {
-    console.error(`Could not load live events for ${source.name}:`, liveEventsError);
-    return;
+    throw new Error(
+      `Could not load live events for ${source.name}: ${liveEventsError.message}`,
+    );
   }
 
   const existingByExternalId = new Map<string, ExistingDraftRow>(
@@ -359,8 +362,7 @@ async function upsertDraftEvents(
     );
 
   if (error) {
-    console.error(`Upsert failed for ${source.name}:`, error);
-    return;
+    throw new Error(`Upsert failed for ${source.name}: ${error.message}`);
   }
 
   const inserted = rowsToUpsert.filter(
@@ -468,28 +470,44 @@ async function main() {
     return left.name.localeCompare(right.name);
   });
 
-  for (const source of sources) {
-    console.log(`Scraping ${source.name}...`);
+  const results = await runSourcesIsolated(
+    sources,
+    async (source) => {
+      const scrape = scrapers[source.name];
+      if (!scrape) {
+        console.log(`No scraper implemented yet for ${source.name}`);
+        return { status: "skipped" as const, eventCount: 0 };
+      }
 
-    const scrape = scrapers[source.name];
-    if (!scrape) {
-      console.log(`No scraper implemented yet for ${source.name}`);
-      continue;
-    }
+      console.log(`Scraping ${source.name}...`);
 
-    const events =
-      source.name === "Resident Advisor"
-        ? await scrapeResidentAdvisor(source, venues)
-        : await scrape(source);
+      const events =
+        source.name === "Resident Advisor"
+          ? await scrapeResidentAdvisor(source, venues)
+          : await scrape(source);
 
-    await upsertDraftEvents(source, events, { dryRun, known, supabase });
+      await upsertDraftEvents(source, events, { dryRun, known, supabase });
 
-    if (!dryRun && supabase && !source.id.startsWith("dry-")) {
-      await supabase
-        .from("event_sources")
-        .update({ last_checked_at: new Date().toISOString() })
-        .eq("id", source.id);
-    }
+      if (!dryRun && supabase && !source.id.startsWith("dry-")) {
+        const { error: updateError } = await supabase
+          .from("event_sources")
+          .update({ last_checked_at: new Date().toISOString() })
+          .eq("id", source.id);
+        if (updateError) throw updateError;
+      }
+
+      return { status: "ok" as const, eventCount: events.length };
+    },
+    { name: (source) => source.name },
+  );
+
+  const failed = results.filter((result) => result.status === "failed");
+  if (failed.length > 0) {
+    throw new Error(
+      `Scrape finished with ${failed.length} failing source(s): ${failed
+        .map((result) => result.sourceName)
+        .join(", ")}`,
+    );
   }
 }
 

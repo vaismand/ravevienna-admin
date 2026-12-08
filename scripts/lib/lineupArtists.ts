@@ -20,8 +20,6 @@ const COLLABORATION_SEPARATOR = new RegExp(
 
 const HARD_SEPARATOR = new RegExp(String.raw`^(?:${HARD_SEPARATOR_SOURCE})$`, "i");
 
-const VS_SEPARATOR = new RegExp(String.raw`^(?:${VS_TOKEN_SOURCE})$`, "i");
-
 /**
  * One act whose name contains "&" or "and". Splitting these would invent
  * two DJs. Generic "Alpha & Beta" pairs are not in this set.
@@ -45,10 +43,6 @@ function looksLikeArtistSide(value: string): boolean {
 
 function isHardSeparator(separator: string): boolean {
   return HARD_SEPARATOR.test(separator);
-}
-
-function isVsSeparator(separator: string): boolean {
-  return VS_SEPARATOR.test(separator);
 }
 
 /**
@@ -100,6 +94,93 @@ export function normalizeLineupArtistName(name: string): string {
     .trim();
 }
 
+/**
+ * Set notes stored on a DJ name. Search matching ignores the same notes.
+ * `live` alone is the word, so "Oliver" and "Livet" do not match.
+ */
+const SET_MARKER_INNER =
+  String.raw`live\s*act|live\s*set|liveset|dj\s*set|hybrid|live`;
+
+const WRAPPED_SET_MARKER = new RegExp(
+  String.raw`[([｛【]\s*(?:${SET_MARKER_INNER})\s*[)\]｝】]`,
+  "gi",
+);
+
+const WRAPPED_COUNTRY_TAG = /[([｛【]\s*([A-Za-z]{2})\s*[)\]｝】]/gi;
+
+const TRAILING_SET_MARKER = /^(.*\S)\s+(?:live\s+set|liveset|live)$/i;
+
+const WHOLE_SET_MARKER = new RegExp(String.raw`^(?:${SET_MARKER_INNER})$`, "i");
+
+const regionNames = new Intl.DisplayNames(["en"], { type: "region" });
+
+function isLineupCountryCode(value: string): boolean {
+  const code = value.trim().toUpperCase();
+  // "DJ" in a lineup is the job, not Djibouti. UK is the tag venues print.
+  if (!/^[A-Z]{2}$/.test(code) || code === "DJ") return false;
+  if (code === "UK") return true;
+  try {
+    const name = regionNames.of(code);
+    return Boolean(name && name.toUpperCase() !== code);
+  } catch {
+    return false;
+  }
+}
+
+/** A leading "DJ" is a prefix. "DJ Live" is still the name Live. */
+function hasArtistBody(value: string): boolean {
+  const body = normalizeLineupArtistName(value);
+  if (!/[\p{L}\p{N}]/u.test(body)) return false;
+  return !/^dj$/i.test(body);
+}
+
+/**
+ * True when this token is nothing but a set note or a country tag.
+ * Stripping it would delete the name, so callers keep the token.
+ */
+export function isWholeLineupMarker(value: string): boolean {
+  const clean = normalizeLineupArtistName(value);
+  if (!clean) return false;
+  if (WHOLE_SET_MARKER.test(clean)) return true;
+
+  const wrapped = clean.match(/^[([｛【]\s*(.*?)\s*[)\]｝】]$/);
+  if (!wrapped || wrapped[0] !== clean) return false;
+  const inner = wrapped[1]?.trim() ?? "";
+  if (!inner) return false;
+  if (WHOLE_SET_MARKER.test(inner)) return true;
+  return isLineupCountryCode(inner);
+}
+
+function stripTrailingSetMarker(value: string): string {
+  const match = value.match(TRAILING_SET_MARKER);
+  if (!match?.[1]) return value;
+  const body = normalizeLineupArtistName(
+    match[1].replace(/[\s\-–—*|:;/\\.,¿?]+$/g, ""),
+  );
+  if (!hasArtistBody(body)) return value;
+  return body;
+}
+
+/**
+ * Remove live-set notes and country tags from one lineup row.
+ * "[MAINFLOOR]" and "[KITCHEN hosted by …]" are not notes. "A b2b B" and
+ * "A vs B" stay one row. "Live", "Oliver", and "Livet" stay as written.
+ * A token that is only the note is returned unchanged.
+ */
+export function stripLineupSetMarkers(value: string): string {
+  const original = normalizeLineupArtistName(value);
+  if (!original) return "";
+
+  const withoutNotes = original
+    .replace(WRAPPED_SET_MARKER, " ")
+    .replace(WRAPPED_COUNTRY_TAG, (match, code: string) =>
+      isLineupCountryCode(code) ? " " : match,
+    );
+  const next = stripTrailingSetMarker(normalizeLineupArtistName(withoutNotes));
+  if (next) return next;
+  return original;
+}
+
 function lineupDedupeKey(name: string): string {
   return normalizeLineupArtistName(name).toLowerCase();
 }
@@ -112,7 +193,7 @@ type CollaborationSplit = {
 
 function findCollaborationSplit(
   clean: string,
-  options?: { skipVs?: boolean },
+  options?: { keepBilledPairs?: boolean },
 ): CollaborationSplit | null {
   const re = new RegExp(COLLABORATION_SEPARATOR.source, "gi");
   let soft: CollaborationSplit | null = null;
@@ -122,8 +203,9 @@ function findCollaborationSplit(
 
     const separator = match[1] ?? "";
     const splitEnd = match.index + match[0].length;
-    if (options?.skipVs && isVsSeparator(separator)) continue;
-    if (options?.skipVs && separatorCutsKnownDuo(clean, match.index, splitEnd)) {
+    // Stored rows keep b2b, f2f, and vs together. x and & can still split.
+    if (options?.keepBilledPairs && isHardSeparator(separator)) continue;
+    if (options?.keepBilledPairs && separatorCutsKnownDuo(clean, match.index, splitEnd)) {
       continue;
     }
 
@@ -156,11 +238,12 @@ export function normalizeVsLineupEntry(name: string): string {
 }
 
 /**
- * Lineup rows to store. `vs` / `vs.` / `versus` stay one element, with the
- * token written as `vs`, including chains (`X vs Y vs Z`). `b2b`, `f2f`,
- * `x`, and `&` still split the way they do today. Known duos stay intact.
- * DJ linking uses `splitLineupCollaborations` on the resulting text, so
- * each side of a kept `vs` row is still its own DJ.
+ * Lineup rows to store. `b2b`, `f2f`, and `vs` / `vs.` / `versus` stay one
+ * element. A `vs` token is written as `vs`, including inside a longer bill
+ * (`Left vs Right b2b Third`). `x` and `&` still split when they are two
+ * artists. Known duos stay intact. DJ linking uses
+ * `splitLineupCollaborations` on the resulting text, so each side of a
+ * kept pair is still its own DJ.
  */
 export function lineupEntriesForStorage(name: string): string[] {
   const clean = normalizeLineupArtistName(name);
@@ -169,7 +252,7 @@ export function lineupEntriesForStorage(name: string): string[] {
     return [normalizeVsLineupEntry(clean)];
   }
 
-  const split = findCollaborationSplit(clean, { skipVs: true });
+  const split = findCollaborationSplit(clean, { keepBilledPairs: true });
   if (!split) return [normalizeVsLineupEntry(clean)];
 
   return [

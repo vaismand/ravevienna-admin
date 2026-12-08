@@ -1,4 +1,9 @@
 import { normalizeEventGenres } from "../../scripts/lib/genres.ts";
+import {
+  classifyEdmEvent,
+  confidenceForEdmDecision,
+  draftStatusForEdmDecision,
+} from "./scrapers/edmFilter.ts";
 import { enrichEventText, normalizeLineupNames } from "./scrapers/lineup.ts";
 import type { ScrapedEvent, ScrapeSource } from "./scrapers/types.ts";
 import { scrapedSoldOutForDraft } from "./soldOutSync.ts";
@@ -135,6 +140,13 @@ export function buildDraftRow(
   const scrapedLineup = explicitLineup.length > 0 ? explicitLineup : enriched.lineup;
   const lineup = preferScraped(scrapedLineup, stringList(existing?.lineup));
   const eventDate = preferScraped(event.event_date, existing?.event_date ?? null);
+  const title = preferScraped(event.title, existing?.title ?? null);
+  const description = preferScraped(enriched.description, existing?.description ?? null);
+  const genres = preferScraped<string[]>(
+    normalizeEventGenres(event.genres),
+    stringList(existing?.genres),
+  );
+  const edm = classifyEdmEvent({ title, description, genres });
   const soldOut = scrapedSoldOutForDraft({
     scrapedSoldOut: event.sold_out === true,
     existingRawData: existing?.raw_data,
@@ -144,25 +156,28 @@ export function buildDraftRow(
   return {
     source_id: source.id,
     venue_id: venueIdForDraft(source, event),
-    title: preferScraped(event.title, existing?.title ?? null),
+    title,
     event_date: eventDate,
     start_time: preferScraped(event.start_time, existing?.start_time ?? null),
     price: preferScraped<number | string | null>(event.price, existing?.price ?? null),
     sold_out: soldOut.soldOut,
-    genres: preferScraped<string[]>(
-      normalizeEventGenres(event.genres),
-      stringList(existing?.genres),
-    ),
-    description: preferScraped(enriched.description, existing?.description ?? null),
+    genres,
+    description,
     lineup,
     ticket_url: preferScraped(event.ticket_url, existing?.ticket_url ?? null),
     image_url: preferImage(event.image_url, existing?.image_url),
     external_url: preferScraped(event.external_url, existing?.external_url ?? null),
     external_id: event.external_id,
-    status: "pending" as const,
-    confidence: eventDate?.trim() ? 0.8 : 0.35,
+    status: draftStatusForEdmDecision(edm.decision),
+    confidence: confidenceForEdmDecision(edm.decision, eventDate),
     raw_data: mergeRawData(existing?.raw_data, event.raw_data, {
       extracted_lineup: scrapedLineup,
+      edm_decision: edm.decision,
+      edm_matches: {
+        edm: edm.edmMatches,
+        non_edm: edm.nonEdmMatches,
+        borderline: edm.borderlineMatches,
+      },
       ...(soldOut.preserveManual ? { sold_out_manual: true } : {}),
     }),
   };

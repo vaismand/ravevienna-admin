@@ -5,7 +5,7 @@ import { parseLineupText, formatLineupArray } from "../../../src/lib/lineup.ts";
 import { lineupToTextArray } from "../../../src/lib/publishDraft.ts";
 import { prepareLineupForDjImport } from "../../../scripts/lib/lineupArtists.ts";
 import { isDasWerkClubNight } from "./dasWerk.ts";
-import { parseDasWerkProgramHtml } from "./dasWerkParse.ts";
+import { collectDasWerkProgram, parseDasWerkProgramHtml } from "./dasWerkParse.ts";
 import { parseIsoDateTimeLocal } from "./helpers.ts";
 import { extractLineup, htmlToStructuredText } from "./lineup.ts";
 
@@ -88,14 +88,16 @@ function textChunk(id: string, text: string): string {
   return `${id}:T${Buffer.byteLength(text).toString(16)},${text}`;
 }
 
-describe("lineups are DJ names only", () => {
-  it("drops Grelle FISH MARKET rooms and the door text", () => {
+describe("lineups keep rooms and billed pairs", () => {
+  it("keeps Grelle FISH MARKET rooms and drops the door text", () => {
     const text = htmlToStructuredText(FISH_MARKET_HTML);
     assert.match(text, /MAINFLOOR\n+ALTINBAS/);
     assert.deepEqual(extractLineup(text), [
+      "[MAINFLOOR]",
       "ALTINBAS",
       "Annika Stein",
       "Gerald VDH",
+      "[KITCHEN hosted by LuvAffair]",
       "Lim Banda",
       "Sabina",
       "Ernst",
@@ -105,25 +107,28 @@ describe("lineups are DJ names only", () => {
   it("does not glue a room onto the next DJ or leak entry DOORS", () => {
     assert.deepEqual(
       extractLineup("lineup\nMAINFLOOR\nErnst entry DOORS 23:00\nPRE SALE"),
-      ["Ernst"],
+      ["[MAINFLOOR]", "Ernst"],
     );
   });
 
-  it("drops Das Werk floor headers and splits b2b", () => {
+  it("keeps Das Werk floor headers and b2b pairs", () => {
     assert.deepEqual(extractLineup(CREEDS_DESCRIPTION), [
+      "[MAIN FLOOR]",
       "CREEDS",
       "Arman Shadow",
       "DJ Wolle",
-      "Rantom",
-      "SODA",
+      "Rantom b2b SODA",
+      "[LUSTER FLOOR]",
       "MUSA",
       "ADANA",
       "ADRIALIN",
     ]);
     assert.deepEqual(extractLineup(RESIDENT_DESCRIPTION), [
+      "[MAIN FLOOR]",
       "DETOXX",
       "GOLPE",
       "DJ WIFI",
+      "[LUSTER FLOOR]",
       "KINGSMO",
       "NIKLIST",
       "ARMAN SHADOW",
@@ -131,42 +136,37 @@ describe("lineups are DJ names only", () => {
     ]);
   });
 
-  it("splits prose-floor b2b sets into separate DJs", () => {
+  it("keeps prose-floor b2b sets as one entry under a room tag", () => {
     assert.deepEqual(extractLineup(DEAD_END_DESCRIPTION), [
+      "[MAINFLOOR]",
       "Paralich",
       "THIRD 2HIFT",
-      "Valenthin",
-      "SAYA",
+      "Valenthin b2b SAYA",
+      "[SECOND FLOOR]",
       "catercarlo",
       "DJ WIFI",
       "KRISTUS",
-      "LUZZT",
-      "ANER",
+      "LUZZT b2b ANER",
       "Rantom",
     ]);
   });
 
-  it("splits a one-line Loft bill and drops Oben, Unten, and Wohnzimmer", () => {
+  it("keeps a one-line Loft bill's rooms and b2b pairs", () => {
     assert.deepEqual(extractLineup(`Lineup:\n${LOFT_BASSBUSSI}`), [
-      "Andrew Ahmed",
-      "Sluzy",
-      "Partypauli",
-      "Maro",
-      "Arman Shadow",
-      "Leanne",
-      "Ave Maria",
-      "Christella",
-      "Wo.Izzy",
-      "DJ Parkverbot",
-      "Aschenbrenner",
-      "Zeq",
-      "Anatol",
-      "Pink Lotion",
+      "[OBEN]",
+      "Andrew Ahmed b2b Sluzy",
+      "Partypauli b2b Maro",
+      "Arman Shadow b2b Leanne",
+      "[UNTEN]",
+      "Ave Maria b2b Christella",
+      "Wo.Izzy b2b DJ Parkverbot",
+      "Aschenbrenner b2b Zeq",
+      "Anatol b2b Pink Lotion",
     ]);
     assert.deepEqual(extractLineup("Lineup:\nWohnzimmer: Ada, Ben b2b Cee"), [
+      "[WOHNZIMMER]",
       "Ada",
-      "Ben",
-      "Cee",
+      "Ben b2b Cee",
     ]);
   });
 });
@@ -221,7 +221,7 @@ describe("Das Werk club nights", () => {
         description: "live band",
         start_time: "23:00:00",
       }),
-      false,
+      true,
     );
   });
 
@@ -268,16 +268,74 @@ describe("Das Werk club nights", () => {
       true,
     );
     assert.deepEqual(extractLineup(deadEnd?.description ?? ""), [
+      "[MAINFLOOR]",
       "Paralich",
       "THIRD 2HIFT",
-      "Valenthin",
-      "SAYA",
+      "Valenthin b2b SAYA",
+      "[SECOND FLOOR]",
       "catercarlo",
       "DJ WIFI",
       "KRISTUS",
-      "LUZZT",
-      "ANER",
+      "LUZZT b2b ANER",
       "Rantom",
+    ]);
+  });
+
+  it("loads later program pages and does not walk past the last linked page", async () => {
+    const pageTwo = [
+      {
+        id: "halloween",
+        documentId: "halloween",
+        title: "Halloween",
+        dateIso: "2026-10-31T22:00:00.000Z",
+        actsLine: "",
+        description: "",
+        ticketUrl: "",
+        flyerUrl: null,
+      },
+    ];
+    const pageOneHtml = flightHtml(
+      `19:["$","div",null,{"events":${JSON.stringify([
+        {
+          id: "dead-end",
+          documentId: "dead-end",
+          title: "Dead End Showcase X GDN",
+          dateIso: "2026-11-28T22:00:00.000Z",
+          actsLine: "",
+          description: "techno",
+          ticketUrl: "",
+          flyerUrl: null,
+        },
+      ])}}]`,
+    ).replace("</script>", `</script><a href="/program?page=2">page</a>`);
+    const pageTwoHtml = flightHtml(
+      `19:["$","div",null,{"events":${JSON.stringify(pageTwo)}}]`,
+    ).replace("</script>", `</script><a href="/program?page=2">page</a>`);
+
+    const fetched: string[] = [];
+    const pages = new Map<string, string>([
+      ["https://www.daswerk.org/program", pageOneHtml],
+      ["https://www.daswerk.org/program?page=2", pageTwoHtml],
+      ["https://www.daswerk.org/program?page=3", pageTwoHtml],
+    ]);
+
+    const events = await collectDasWerkProgram(
+      "https://www.daswerk.org/program",
+      async (url) => {
+        fetched.push(url);
+        const html = pages.get(url);
+        if (!html) throw new Error(`unexpected url ${url}`);
+        return html;
+      },
+    );
+
+    assert.deepEqual(
+      events.map((event) => event.title),
+      ["Dead End Showcase X GDN", "Halloween"],
+    );
+    assert.deepEqual(fetched, [
+      "https://www.daswerk.org/program",
+      "https://www.daswerk.org/program?page=2",
     ]);
   });
 
