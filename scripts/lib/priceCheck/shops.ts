@@ -10,7 +10,41 @@ export function shopForUrl(ticketUrl: string): ShopId | "unknown" {
   if (host === "ticket.io" || host.endsWith(".ticket.io")) return "ticket.io";
   if (host === "eventjet.at" || host.endsWith(".eventjet.at")) return "eventjet";
   if (host === "tickethead.io" || host.endsWith(".tickethead.io")) return "tickethead";
+  if (host === "eventbrite.com" || host.endsWith(".eventbrite.com") || /(^|\.)eventbrite\.[a-z.]+$/.test(host)) {
+    return "eventbrite";
+  }
+  if (host === "oeticket.com" || host.endsWith(".oeticket.com") || host === "oeticket.at" || host.endsWith(".oeticket.at")) {
+    return "oeticket";
+  }
   return "unknown";
+}
+
+/** Eventbrite event ids are the long number at the end of `/e/...-tickets-<id>`. */
+export function eventbriteEventId(ticketUrl: string): string | null {
+  const match = ticketUrl.match(/tickets-(\d{6,})\b/i) ?? ticketUrl.match(/\/e\/(\d{6,})\b/);
+  return match?.[1] ?? null;
+}
+
+/**
+ * Public availability for one event. `available_minimum_ticket_price` is the
+ * cheapest ticket still on sale. The page's JSON-LD `lowPrice` can still be
+ * a phase that has already sold out.
+ */
+export function eventbriteAvailabilityUrl(ticketUrl: string): string | null {
+  const id = eventbriteEventId(ticketUrl);
+  if (!id) return null;
+  const url = new URL(ticketUrl);
+  return `${url.origin}/api/v3/destination/events/${id}/?expand=ticket_availability,event_sales_status`;
+}
+
+export function isOeticketChallengePage(html: string): boolean {
+  const head = html.slice(0, 5000);
+  return (
+    /<title>\s*Challenge Page/i.test(head) ||
+    /access denied/i.test(head) ||
+    /just a moment/i.test(head) ||
+    head.includes("cf-browser-verification")
+  );
 }
 
 /**

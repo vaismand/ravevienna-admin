@@ -64,6 +64,9 @@ describe("shop urls", () => {
     assert.equal(shopForUrl("https://shop.eventjet.at/de/org/event/1"), "eventjet");
     assert.equal(shopForUrl("https://events.eventjet.at/e/taktgefuehl-vol-2/"), "eventjet");
     assert.equal(shopForUrl("https://events.tickethead.io/de/tickethead/event/5541/"), "tickethead");
+    assert.equal(shopForUrl("https://www.eventbrite.at/e/ravecon-tickets-2004513025419"), "eventbrite");
+    assert.equal(shopForUrl("https://www.eventbrite.com/e/night-tickets-2004235101140"), "eventbrite");
+    assert.equal(shopForUrl("https://www.oeticket.com/event/herzfrequenz-weekender-daswerk-22408892/"), "oeticket");
     assert.equal(shopForUrl("https://ra.co/events/1"), "unknown");
     assert.equal(shopForUrl("not a url"), "unknown");
   });
@@ -160,6 +163,70 @@ describe("Eventjet parser", () => {
     assert.equal(reading.tierName, "Same Day Ticket");
     assert.equal(reading.allSoldOut, false);
     assert.equal(reading.tiers.find((tier) => tier.name === "Early Bird Ticket")?.state, "sold_out");
+  });
+});
+
+describe("Eventbrite", () => {
+  it("uses the cheapest ticket still on sale, not a sold-out cheaper phase", () => {
+    const reading = parseShopHtml("eventbrite", html("eventbrite-available.json"));
+    assert.equal(reading.price, 25.95);
+    assert.equal(reading.tierName, null);
+    assert.equal(reading.allSoldOut, false);
+    assert.notEqual(reading.price, 19.71);
+  });
+
+  it("does not turn a sold-out Eventbrite listing into a price or zero", () => {
+    const fromApi = parseShopHtml("eventbrite", html("eventbrite-sold-out.json"));
+    assert.equal(fromApi.allSoldOut, true);
+    assert.equal(fromApi.price, null);
+    assert.notEqual(fromApi.price, 0);
+    assert.notEqual(fromApi.price, 32.19);
+
+    const fromPage = parseShopHtml("eventbrite", html("eventbrite-sold-out.html"));
+    assert.equal(fromPage.allSoldOut, true);
+    assert.equal(fromPage.price, null);
+  });
+
+  it("reads a single on-sale price from the event page and refuses a price range", () => {
+    const single = parseShopHtml("eventbrite", html("eventbrite-single-price.html"));
+    assert.equal(single.price, 14);
+    assert.equal(single.allSoldOut, false);
+
+    const range = parseShopHtml("eventbrite", html("eventbrite-price-range.html"));
+    assert.equal(range.parsed, false);
+    assert.equal(range.price, null);
+  });
+});
+
+describe("oeticket", () => {
+  it("prices the cheapest public phase and skips newsletter tiers", () => {
+    const reading = parseShopHtml("oeticket", html("oeticket-phases.html"));
+    assert.equal(reading.price, 20);
+    assert.equal(reading.tierName, "Phase 1");
+    assert.equal(reading.allSoldOut, false);
+    assert.equal(reading.tiers.find((tier) => tier.name === "Early Bird")?.state, "sold_out");
+    assert.equal(reading.tiers.some((tier) => tier.name === "Studenten"), true);
+    assert.equal(reading.tiers.some((tier) => tier.name === "Newsletter"), false);
+  });
+
+  it("does not keep a sold-out price, including zero", () => {
+    const reading = parseShopHtml("oeticket", html("oeticket-sold-out.html"));
+    assert.equal(reading.allSoldOut, true);
+    assert.equal(reading.price, null);
+    assert.notEqual(reading.price, 0);
+    assert.notEqual(reading.price, 20);
+  });
+
+  it("reads the advertised from-price and ignores a zero booking fee", () => {
+    const reading = parseShopHtml("oeticket", html("oeticket-from-price.html"));
+    assert.equal(reading.price, 21.5);
+    assert.equal(reading.allSoldOut, false);
+    assert.notEqual(reading.price, 0);
+    const german = parseShopHtml(
+      "oeticket",
+      "<html><body><p>Tickets ab € 15,50*</p><p>Vorverkaufsgebühr max. € 0,00</p></body></html>",
+    );
+    assert.equal(german.price, 15.5);
   });
 });
 

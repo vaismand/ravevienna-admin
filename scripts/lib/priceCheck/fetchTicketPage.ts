@@ -3,7 +3,9 @@ import { createHash } from "node:crypto";
 import { RequestPacer } from "../responseCache.ts";
 import { parseShopHtml } from "./parseShop.ts";
 import {
+  eventbriteAvailabilityUrl,
   findEventjetShopUrl,
+  isOeticketChallengePage,
   isTicketIoChallengePage,
   shopForUrl,
   ticketIoChallengeUrls,
@@ -213,6 +215,22 @@ export async function fetchTicketPage(
     throw new Error("Unknown ticket shop");
   }
 
+  if (shop === "eventbrite") {
+    const availabilityUrl = eventbriteAvailabilityUrl(ticketUrl);
+    if (!availabilityUrl) {
+      throw new Error("Eventbrite URL has no event id, so the price was not guessed.");
+    }
+    const availability = await requestTextRetry(
+      availabilityUrl,
+      { headers: { ...pageHeaders(""), Accept: "application/json" } },
+      fetchImpl,
+      pacer,
+    );
+    if (availability.status < 400 && availability.html.includes("ticket_availability")) {
+      return { html: availability.html, finalUrl: availabilityUrl };
+    }
+  }
+
   const first = await requestTextRetry(
     ticketUrl,
     { headers: pageHeaders("") },
@@ -229,6 +247,10 @@ export async function fetchTicketPage(
     const cleared = await clearTicketIoChallenge(ticketUrl, fetchImpl, pacer);
     html = cleared.html;
     finalUrl = cleared.finalUrl;
+  }
+
+  if (shop === "oeticket" && isOeticketChallengePage(html)) {
+    throw new Error("oeticket did not return a ticket page (bot check or access denied).");
   }
 
   if (shop === "eventjet" && !parseShopHtml("eventjet", html).parsed) {

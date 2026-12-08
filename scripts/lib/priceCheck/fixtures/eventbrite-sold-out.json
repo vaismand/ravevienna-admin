@@ -1,0 +1,10 @@
+{
+  "ticket_availability": {
+    "minimum_ticket_price": { "currency": "EUR", "value": 3219, "major_value": "32.19" },
+    "maximum_ticket_price": { "currency": "EUR", "value": 3219, "major_value": "32.19" },
+    "is_sold_out": false,
+    "has_available_tickets": false,
+    "is_free": false
+  },
+  "event_sales_status": { "sales_status": "sold_out", "message": "Sold Out" }
+}
