@@ -259,12 +259,157 @@ function readTicketheadTiers(html: string): ShopTier[] {
   return readJsonLdTiers(html);
 }
 
+function majorPrice(value: unknown): number | null {
+  const record = asRecord(value);
+  if (!record) return null;
+  return readStructuredPrice(record.major_value);
+}
+
+/**
+ * Eventbrite's destination API. `minimum_ticket_price` can still be a phase
+ * that has sold out. The price to store is `available_minimum_ticket_price`.
+ * A sold-out event keeps no price, so it cannot be stored as €0.
+ */
+export function readEventbriteApi(payload: unknown): ShopTier[] | null {
+  const record = asRecord(payload);
+  const availability = asRecord(record?.ticket_availability);
+  if (!record || !availability) return null;
+
+  const sales = asRecord(record.event_sales_status);
+  const status = typeof sales?.sales_status === "string" ? sales.sales_status : "";
+  const soldOut = status === "sold_out" || (availability.is_sold_out === true && status !== "sales_ended");
+  if (soldOut) return [{ name: null, price: null, state: "sold_out" }];
+  if (status === "sales_ended" || status === "not_yet_on_sale" || availability.has_available_tickets !== true) {
+    return [{ name: null, price: null, state: "waiting" }];
+  }
+
+  const price = majorPrice(availability.available_minimum_ticket_price);
+  if (price == null || (price === 0 && availability.is_free !== true)) return [];
+  return [{ name: null, price, state: "on_sale" }];
+}
+
+function eventbriteContext(html: string): Record<string, unknown> | null {
+  const match = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/i);
+  if (!match) return null;
+  const parsed = parseJsonLdBlock(match[1] ?? "");
+  const pageProps = asRecord(asRecord(asRecord(parsed)?.props)?.pageProps);
+  return asRecord(pageProps?.context);
+}
+
+function readEventbriteHtml(html: string): ShopTier[] {
+  const context = eventbriteContext(html);
+  if (!context) return [];
+  const statusValue = asRecord(context.salesStatus)?.salesStatus;
+  const status = typeof statusValue === "string" ? statusValue : "";
+  if (status === "sold_out") return [{ name: null, price: null, state: "sold_out" }];
+  if (status === "sales_ended" || status === "not_yet_on_sale") {
+    return [{ name: null, price: null, state: "waiting" }];
+  }
+  if (status !== "on_sale") return [];
+
+  const offers = asRecord(context.seo)?.offersSchema;
+  if (!Array.isArray(offers) || offers.length !== 1) return [];
+  const offer = asRecord(offers[0]);
+  if (!offer) return [];
+  const low = readStructuredPrice(offer.lowPrice);
+  const high = readStructuredPrice(offer.highPrice);
+  if (low == null || low === 0) return [];
+  if (high != null && !pricesMatch(low, high)) return [];
+  return [{ name: null, price: low, state: "on_sale" }];
+}
+
+function pricesMatch(left: number, right: number): boolean {
+  return Math.round(left * 100) === Math.round(right * 100);
+}
+
+function readEventbriteTiers(source: string): ShopTier[] {
+  const trimmed = source.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const fromApi = readEventbriteApi(JSON.parse(trimmed) as unknown);
+      if (fromApi) return fromApi;
+    } catch {
+      // The body is HTML, not the availability API.
+    }
+  }
+  return readEventbriteHtml(source);
+}
+
+function collectSchemaNodes(html: string): Record<string, unknown>[] {
+  const pattern = /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  const nodes: Record<string, unknown>[] = [];
+  for (const match of html.matchAll(pattern)) {
+    const parsed = parseJsonLdBlock(match[1] ?? "");
+    const events: Record<string, unknown>[] = [];
+    collectEventNodes(parsed, events);
+    nodes.push(...events);
+  }
+  return nodes;
+}
+
+function readOeticketAggregates(html: string): ShopTier[] {
+  const tiers: ShopTier[] = [];
+  const visit = (value: unknown) => {
+    if (Array.isArray(value)) {
+      for (const entry of value) visit(entry);
+      return;
+    }
+    const record = asRecord(value);
+    if (!record) return;
+    const types = typeNames(record["@type"]);
+    if (types.includes("AggregateOffer") || record.schemaType === "AggregateOffer") {
+      if (isSoldOutAvailability(record.availability)) {
+        tiers.push({ name: null, price: null, state: "sold_out" });
+      } else {
+        const low = readStructuredPrice(record.lowPrice) ?? readStructuredPrice(record.price);
+        if (low != null && low > 0) tiers.push({ name: null, price: low, state: "on_sale" });
+      }
+    }
+    if (record.offers != null) visit(record.offers);
+  };
+  for (const event of collectSchemaNodes(html)) visit(event.offers);
+  return tiers;
+}
+
+function readOeticketFromPrice(html: string): ShopTier | null {
+  const $ = cheerio.load(html);
+  $("script, style, noscript").remove();
+  const text = cleanText($("body").text());
+  const match = text.match(/(?:tickets?\s+)?(?:from|ab)\s*€\s*(\d{1,4}(?:[.,]\d{2})?)/i);
+  if (!match) return null;
+  const price = parseEuropeanPrice(match[1] ?? "");
+  if (price == null || price <= 0) return null;
+  return { name: null, price, state: "on_sale" };
+}
+
+function oeticketMarkedSoldOut(html: string): boolean {
+  const $ = cheerio.load(html);
+  $("script, style, noscript").remove();
+  const text = $("body").text();
+  return /(?:^|\n)\s*(ausverkauft|sold out)\s*(?:\n|$)/i.test(`\n${text}\n`);
+}
+
+function readOeticketTiers(html: string): ShopTier[] {
+  const named = readJsonLdTiers(html);
+  if (named.length > 0) return named;
+  const aggregates = readOeticketAggregates(html);
+  if (aggregates.length > 0) return aggregates;
+  const fromPrice = readOeticketFromPrice(html);
+  if (fromPrice) return [fromPrice];
+  if (oeticketMarkedSoldOut(html)) return [{ name: null, price: null, state: "sold_out" }];
+  return [];
+}
+
 export function parseShopHtml(shop: ShopId, html: string): ShopReading {
   const tiers =
     shop === "ticket.io"
       ? readTicketIoTiers(html)
       : shop === "eventjet"
         ? readEventjetTiers(html)
-        : readTicketheadTiers(html);
+        : shop === "tickethead"
+          ? readTicketheadTiers(html)
+          : shop === "eventbrite"
+            ? readEventbriteTiers(html)
+            : readOeticketTiers(html);
   return summarizeTiers(shop, tiers);
 }

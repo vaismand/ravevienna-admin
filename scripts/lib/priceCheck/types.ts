@@ -1,4 +1,4 @@
-export type ShopId = "ticket.io" | "eventjet" | "tickethead";
+export type ShopId = "ticket.io" | "eventjet" | "tickethead" | "eventbrite" | "oeticket";
 
 export type TierState = "on_sale" | "sold_out" | "waiting";
 
