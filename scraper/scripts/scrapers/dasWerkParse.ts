@@ -225,3 +225,71 @@ export function parseDasWerkProgramHtml(html: string): DasWerkProgramEvent[] {
   const events = flight.events.length > 0 ? flight.events : parseLegacyProgram(html);
   return withResolvedDescriptions(events, flight.chunks);
 }
+
+const MAX_DAS_WERK_PAGES = 20;
+
+/** Next program page linked from this document, if it is actually a later page. */
+export function nextDasWerkPageUrl(html: string, currentUrl: string): string | null {
+  let current: URL;
+  try {
+    current = new URL(currentUrl);
+  } catch {
+    return null;
+  }
+
+  const currentPage = Number(current.searchParams.get("page") || "1");
+  const pages = new Set<number>();
+
+  for (const match of html.matchAll(/(?:\?page=|program\?page=)(\d+)/g)) {
+    const page = Number(match[1]);
+    if (Number.isFinite(page)) pages.add(page);
+  }
+
+  const nextPage = [...pages]
+    .filter((page) => page > currentPage)
+    .sort((a, b) => a - b)[0];
+
+  if (!nextPage) return null;
+
+  const next = new URL(currentUrl);
+  next.searchParams.set("page", String(nextPage));
+  return next.toString();
+}
+
+/**
+ * Walk /program?page=N until the listing stops linking to a higher page.
+ * Out-of-range pages on the live site repeat the last page, so this follows
+ * links instead of incrementing forever.
+ */
+export async function collectDasWerkProgram(
+  startUrl: string,
+  fetchHtml: (url: string) => Promise<string>,
+  options?: { pause?: () => Promise<void>; maxPages?: number },
+): Promise<DasWerkProgramEvent[]> {
+  const maxPages = options?.maxPages ?? MAX_DAS_WERK_PAGES;
+  const seenPages = new Set<string>();
+  const seenIds = new Set<string>();
+  const events: DasWerkProgramEvent[] = [];
+  let url: string | null = startUrl;
+
+  while (url && !seenPages.has(url) && seenPages.size < maxPages) {
+    seenPages.add(url);
+    const html = await fetchHtml(url);
+
+    for (const event of parseDasWerkProgramHtml(html)) {
+      const id =
+        event.documentId ||
+        event.id ||
+        `${event.dateIso ?? ""}-${event.title ?? ""}`;
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
+      events.push(event);
+    }
+
+    const next = nextDasWerkPageUrl(html, url);
+    url = next && !seenPages.has(next) ? next : null;
+    if (url && options?.pause) await options.pause();
+  }
+
+  return events;
+}

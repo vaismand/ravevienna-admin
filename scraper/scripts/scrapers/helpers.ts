@@ -216,7 +216,7 @@ function withoutQuotedSpans(text: string): string {
     .replace(/"[^"\n]{0,80}"/g, " ");
 }
 
-function hasNamedRejectAct(text: string): boolean {
+export function hasNamedRejectAct(text: string): boolean {
   return NAMED_REJECT_ACTS.some((name) => textHasKeyword(text, name));
 }
 

@@ -1,11 +1,11 @@
 import * as cheerio from "cheerio";
 
+import { parseGrelleDateFromTitle } from "./eventYear";
 import {
   cleanText,
   decodeHtml,
   guessGenres,
   http,
-  isRelevantRaveEvent,
   parseEuropeanPrice,
   parsePrice,
   sleep,
@@ -165,24 +165,6 @@ async function enrichTicketShop(ticketUrl: string | null): Promise<TicketEnrichm
   return null;
 }
 
-function parseGrelleDateFromTitle(title: string, today = new Date()): string | null {
-  const match = title.match(/(\d{1,2})\/(\d{1,2})/);
-
-  if (!match) return null;
-
-  const day = match[1].padStart(2, "0");
-  const month = match[2].padStart(2, "0");
-  let year = today.getFullYear();
-  const candidate = new Date(`${year}-${month}-${day}T12:00:00`);
-
-  // "10/02" in January is next year's February, not last February.
-  if (candidate.getTime() < today.getTime() - 30 * 24 * 60 * 60 * 1000) {
-    year += 1;
-  }
-
-  return `${year}-${month}-${day}`;
-}
-
 function parseGrelleStartTime(text: string): string | null {
   const doorsMatch = text.match(/DOORS\s*(\d{1,2})[:.](\d{2})/i);
 
@@ -304,7 +286,7 @@ export async function scrapeGrelleForelle(
   for (const url of urls) {
     const event = await scrapeGrelleForelleEventPage(url, source);
 
-    if (event && isRelevantRaveEvent(event)) {
+    if (event) {
       events.push(event);
     }
 

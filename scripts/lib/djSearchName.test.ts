@@ -28,6 +28,14 @@ describe("normalizeDjSearchName", () => {
     assert.equal(normalizeDjSearchName("DJ Live"), "live");
   });
 
+  it("ignores hybrid, live act, and country tags without eating real names", () => {
+    assert.equal(normalizeDjSearchName("SUBURBASS Live (FR)"), "suburbass");
+    assert.equal(normalizeDjSearchName("Y (hybrid)"), "y");
+    assert.equal(normalizeDjSearchName("Z (live act)"), "z");
+    assert.equal(normalizeDjSearchName("Oliver"), "oliver");
+    assert.equal(normalizeDjSearchName("Livet"), "livet");
+  });
+
   it("matches prefix and live variants as the same artist", () => {
     assert.equal(djSearchNamesMatch("DJ Stimming (live)", "Stimming"), true);
     assert.equal(djSearchNamesMatch("Helena Hauff", "Someone Else"), false);

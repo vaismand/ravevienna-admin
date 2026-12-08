@@ -1,10 +1,9 @@
 import * as cheerio from "cheerio";
 
-import { parseDasWerkProgramHtml } from "./dasWerkParse";
+import { collectDasWerkProgram } from "./dasWerkParse";
 import {
   cleanText,
   guessGenres,
-  hasHardRejectKeywords,
   http,
   parseIsoDateTimeLocal,
   parsePrice,
@@ -65,8 +64,9 @@ async function enrichFromEventimTicketPage(
 
 /**
  * Das Werk is a club program. Nights stay in the review queue even when the
- * title has no rave keyword. Drop concerts and other non-club listings:
- * titles that start with "Konzert:", early 19:00 shows, and hard-reject bills.
+ * title has no rave keyword. Drop concert listings and early 19:00 shows.
+ * A rock or schlager bill at club time is still returned: the draft is saved
+ * as rejected instead of being omitted.
  */
 export function isDasWerkClubNight(event: {
   title: string;
@@ -76,9 +76,6 @@ export function isDasWerkClubNight(event: {
 }): boolean {
   const title = event.title.trim();
   if (/^konzert\s*:/i.test(title)) return false;
-
-  const text = `${title} ${event.description ?? ""} ${(event.genres ?? []).join(" ")}`;
-  if (hasHardRejectKeywords(text)) return false;
 
   const hour = Number((event.start_time ?? "").slice(0, 2));
   if (Number.isFinite(hour) && hour >= 17 && hour <= 20) return false;
@@ -99,8 +96,14 @@ function mergeDasWerkDescription(description: string, actsLine: string): string 
 }
 
 export async function scrapeDasWerk(source: ScrapeSource): Promise<ScrapedEvent[]> {
-  const { data: html } = await http.get(source.url);
-  const rawEvents = parseDasWerkProgramHtml(html);
+  const rawEvents = await collectDasWerkProgram(
+    source.url,
+    async (url) => {
+      const { data } = await http.get<string>(url);
+      return typeof data === "string" ? data : String(data);
+    },
+    { pause: () => sleep(400) },
+  );
 
   if (rawEvents.length === 0) {
     console.log("Could not find Das Werk events payload");

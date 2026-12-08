@@ -220,7 +220,38 @@ describe("pending draft refresh", () => {
     assert.deepEqual(row.lineup, []);
     assert.equal(row.ticket_url, null);
     assert.equal(row.image_url, null);
-    assert.equal(row.confidence, 0.35);
+    assert.equal(row.confidence, 0.45);
+    assert.equal(row.status, "pending");
+    assert.equal(row.raw_data.edm_decision, "review");
+  });
+
+  it("saves a clear non-EDM night as rejected and keeps FLASHBACK pending", () => {
+    const rejected = buildDraftRow(
+      source,
+      scraped({
+        title: "Schlagerfest",
+        genres: [],
+        description: "Austropop all night",
+        external_id: "schlager",
+      }),
+      undefined,
+    );
+    assert.equal(rejected.status, "rejected");
+    assert.equal(rejected.confidence, 0.2);
+    assert.equal(rejected.raw_data.edm_decision, "reject");
+
+    const kept = buildDraftRow(
+      source,
+      scraped({
+        title: "FLASHBACK w/ THOMAS SCHUMACHER",
+        genres: ["Techno"],
+        description: "Track „When I Rock“ on a techno night",
+        external_id: "flashback",
+      }),
+      undefined,
+    );
+    assert.equal(kept.status, "pending");
+    assert.equal(kept.raw_data.edm_decision, "keep");
   });
 
   it("keeps a manual sold-out lock and its raw_data flag", () => {

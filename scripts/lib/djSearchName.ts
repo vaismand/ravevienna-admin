@@ -1,14 +1,13 @@
 /**
  * Normalize DJ names for search matching.
  * Case, accents, a leading "DJ ", and live-set markers do not change the match.
+ * Marker removal is `stripLineupSetMarkers`, the same rules stored lineups use.
  * Ø/ø, Æ/æ, ß, and other diacritics use the shared slug fold. Ł/ł becomes l
  * because that helper drops it. Punctuation is left for the search rules below.
  */
 
 import { slugFromName } from "../../src/lib/djUtils.ts";
-
-const LIVE_GROUP =
-  /\s*[([｛【]\s*(?:live(?:\s*set)?|dj\s*set|liveset)\s*[)\]｝】]\s*/gi;
+import { stripLineupSetMarkers } from "./lineupArtists.ts";
 
 function foldLatinLetters(value: string): string {
   return Array.from(value, (char) => {
@@ -23,11 +22,10 @@ function foldLatinLetters(value: string): string {
 }
 
 export function normalizeDjSearchName(name: string): string {
-  const folded = foldLatinLetters(name);
+  const folded = foldLatinLetters(stripLineupSetMarkers(name));
   const withoutMarks = folded.normalize("NFD").replace(/\p{M}/gu, "");
-  const withoutLiveGroups = withoutMarks.replace(LIVE_GROUP, " ");
 
-  let normalized = withoutLiveGroups
+  let normalized = withoutMarks
     .toLowerCase()
     .replace(/&/g, " and ")
     .replace(/['’`]/g, "")
@@ -37,11 +35,6 @@ export function normalizeDjSearchName(name: string): string {
     .trim();
 
   normalized = normalized.replace(/^dj\s+/, "").trim();
-
-  if (/\s+live$/.test(normalized)) {
-    normalized = normalized.replace(/\s+live$/, "").trim();
-  }
-
   return normalized;
 }
 
