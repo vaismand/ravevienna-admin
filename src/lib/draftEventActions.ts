@@ -17,6 +17,7 @@ import {
   type EnsureLineupDjsResult,
   type LineupDjContext,
 } from './ensureLineupDjs';
+import { descriptionColumnsForSave } from './draftEventForm';
 import { parseLineupText } from './lineup';
 import { publishDraftRecord } from './publishDraft';
 import { formatPostgrestError } from './supabaseErrors';
@@ -40,7 +41,7 @@ export function formDataToUpdatePayload(data: DraftEventFormData) {
     price: parsePrice(data.price),
     sold_out: data.sold_out === true,
     genres: data.genres.length > 0 ? data.genres : null,
-    description: data.description.trim() || null,
+    ...descriptionColumnsForSave(data),
     lineup: parseLineupText(data.lineup),
     image_url: data.image_url.trim() || null,
     ticket_url: data.ticket_url.trim() || null,

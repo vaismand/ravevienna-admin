@@ -7,6 +7,8 @@ import { isSoldOutManuallySet } from "../../src/lib/soldOutManual.ts";
 import {
   buildDraftRow,
   EXISTING_DRAFT_COLUMNS,
+  resetTranslationRun,
+  translateStoredDescription,
   venueIdForDraft,
   type ExistingDraftRow,
 } from "./draftRefresh.ts";
@@ -298,7 +300,10 @@ async function upsertDraftEvents(
       continue;
     }
 
-    const row = buildDraftRow(source, event, existing);
+    const translated = options.dryRun
+      ? null
+      : await translateStoredDescription(event, existing);
+    const row = buildDraftRow(source, event, existing, translated);
     rowsToUpsert.push(row);
     options.known.push(identity);
     if (options.dryRun) {
@@ -412,6 +417,7 @@ async function loadKnownEvents(
 
 async function main() {
   const dryRun = isDryRun(process.argv);
+  resetTranslationRun();
   const supabase = getSupabase();
   if (!supabase && !dryRun) {
     throw new Error(
@@ -461,7 +467,9 @@ async function main() {
   }
 
   if (dryRun) {
-    console.log("[dry-run] No database writes. Showing what each source would create or update.");
+    console.log(
+      "[dry-run] No database writes. Showing what each source would create or update. Description translation is skipped.",
+    );
   }
 
   sources.sort((left, right) => {

@@ -417,6 +417,52 @@ describe("publishDraftRecord", () => {
     assert.equal(rows(db, "events")[0]?.sold_out, false);
   });
 
+  it("copies language columns and does not blank ones that exist only on the live event", async () => {
+    const copied = buildPublishedEventPayload(
+      draft({ description_de: " Nacht ", description_en: "Night in English" }),
+    );
+    assert.equal(copied.description, "Night");
+    assert.equal(copied.description_de, "Nacht");
+    assert.equal(copied.description_en, "Night in English");
+    assert.equal("is_promoted" in copied, false);
+
+    const omitted = buildPublishedEventPayload(
+      draft({ description_de: null, description_en: "   " }),
+    );
+    assert.equal("description_de" in omitted, false);
+    assert.equal("description_en" in omitted, false);
+    assert.equal(omitted.description, "Night");
+
+    const { db, client } = createDb();
+    db.set("draft_events", [{ id: "draft-1", status: "approved" }]);
+    db.set("events", [
+      {
+        id: "event-kept",
+        source_id: "source-1",
+        external_id: "ext-1",
+        description_de: "Nur live",
+        description_en: "Live only",
+        is_promoted: true,
+      },
+    ]);
+
+    await publishDraftRecord(
+      client,
+      draft({ description_de: null, description_en: null, status: "published" }),
+    );
+    assert.equal(rows(db, "events")[0]?.description_de, "Nur live");
+    assert.equal(rows(db, "events")[0]?.description_en, "Live only");
+    assert.equal(rows(db, "events")[0]?.is_promoted, true);
+
+    await publishDraftRecord(
+      client,
+      draft({ description_de: "Neu", description_en: null, status: "published" }),
+    );
+    assert.equal(rows(db, "events")[0]?.description_de, "Neu");
+    assert.equal(rows(db, "events")[0]?.description_en, "Live only");
+    assert.equal(rows(db, "events")[0]?.is_promoted, true);
+  });
+
   it("re-publishes without duplicating DJs or event_djs", async () => {
     const { db, client } = createDb();
     db.set("draft_events", [{ id: "draft-1", status: "approved" }]);

@@ -51,6 +51,7 @@ The admin UI and script buttons share one deployment. Add these in **Vercel → 
 | `SUPABASE_SERVICE_ROLE_KEY` | Script buttons | Server-only secret; never prefix with `VITE_` |
 | `SPOTIFY_CLIENT_ID` | Spotify enrichment | Server-only |
 | `SPOTIFY_CLIENT_SECRET` | Spotify enrichment | Server-only |
+| `DEEPL_API_KEY` | Scraper description translation | Server-only DeepL free key. Not a `VITE_` variable. The scrape still runs if it is missing. |
 
 After adding or changing server env vars, **redeploy** the project.
 
@@ -80,6 +81,8 @@ npm run scrape:publish-approved       # publish approved drafts to events
 npm run discover:ticketswap           # preview TicketSwap links (no writes)
 npm run discover:ticketswap -- --write
 ```
+
+`npm run scrape` fills empty `description_de` and `description_en` through DeepL when `DEEPL_API_KEY` is set. The key is a DeepL free-plan key (`https://api-free.deepl.com`). Put it in `.env.scripts` locally and in the Vercel project environment for the scrape button. Do not prefix it with `VITE_`. The GitHub Actions price-check workflow does not run the scraper, so it does not need this secret. If the key is missing or the quota is used up, the scrape continues and leaves those columns unchanged. A column that already has text is never replaced.
 
 `discover:ticketswap` looks up upcoming drafts and published events on TicketSwap's public event sitemap and proposes a link when the date, venue, and title agree. The default is a dry run. `--write` stores a link only when the row is still empty and an admin has not set or cleared it. `--sold-out-only` limits the run to sold-out events. See [docs/ticketswap.md](docs/ticketswap.md).
 

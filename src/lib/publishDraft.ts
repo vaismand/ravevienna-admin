@@ -111,9 +111,33 @@ export function normalizeEventPrice(
   return parsePrice(String(price));
 }
 
+function nonEmptyText(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * Non-empty bilingual columns are copied. Empty ones are omitted so a
+ * republish does not blank a translation that exists only on the live event.
+ * Same idea as omitting `is_promoted`.
+ */
+function publishedLanguageColumns(draft: DraftEvent): {
+  description_de?: string;
+  description_en?: string;
+} {
+  const description_de = nonEmptyText(draft.description_de);
+  const description_en = nonEmptyText(draft.description_en);
+  return {
+    ...(description_de ? { description_de } : {}),
+    ...(description_en ? { description_en } : {}),
+  };
+}
+
 /**
  * Payload aligned with public.events, including the draft back-reference.
  * `is_promoted` is omitted on purpose: republish must not clear a manual pin.
+ * Empty `description_de` / `description_en` are omitted the same way.
  */
 export function buildPublishedEventPayload(draft: DraftEvent) {
   return {
@@ -126,6 +150,7 @@ export function buildPublishedEventPayload(draft: DraftEvent) {
     sold_out: draft.sold_out === true,
     genres: genresJsonToTextArray(draft.genres),
     description: draft.description,
+    ...publishedLanguageColumns(draft),
     lineup: lineupToTextArray(draft.lineup),
     ticket_url: draft.ticket_url,
     ticketswap_url: draft.ticketswap_url ?? null,
@@ -198,7 +223,8 @@ export async function publishDraftRecord(
   }
 
   // Republish updates the live row in place. is_promoted is not part of the
-  // payload, so an admin pin survives a later publish.
+  // payload, so an admin pin survives a later publish. Empty language columns
+  // are omitted too, so a live-only translation is not cleared.
   const payload = withoutPromotedFlag(buildPublishedEventPayload(draft));
   const lineup = payload.lineup ?? [];
 
