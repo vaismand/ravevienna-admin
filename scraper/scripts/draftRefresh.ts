@@ -6,6 +6,7 @@ import {
 } from "./scrapers/edmFilter.ts";
 import { enrichEventText, normalizeLineupNames } from "./scrapers/lineup.ts";
 import type { ScrapedEvent, ScrapeSource } from "./scrapers/types.ts";
+import type { DescriptionLanguageColumns } from "./types.ts";
 import { scrapedSoldOutForDraft } from "./soldOutSync.ts";
 
 /**
@@ -14,7 +15,7 @@ import { scrapedSoldOutForDraft } from "./soldOutSync.ts";
  * from here instead of sent as null.
  */
 export const EXISTING_DRAFT_COLUMNS =
-  "external_id, title, event_date, start_time, price, genres, description, lineup, ticket_url, image_url, external_url, status, raw_data, sold_out";
+  "external_id, title, event_date, start_time, price, genres, description, description_de, description_en, lineup, ticket_url, image_url, external_url, status, raw_data, sold_out";
 
 export type ExistingDraftRow = {
   external_id: string;
@@ -24,6 +25,9 @@ export type ExistingDraftRow = {
   price: number | string | null;
   genres: string[] | null;
   description: string | null;
+  /** Absent on rows loaded before the bilingual columns were selected. */
+  description_de?: string | null;
+  description_en?: string | null;
   lineup: string[] | null;
   ticket_url: string | null;
   image_url: string | null;
@@ -68,10 +72,38 @@ export function isPlaceholderImageUrl(value: string): boolean {
   return /favicon|apple-touch-icon|site-icon/.test(file);
 }
 
+/**
+ * A non-empty scraped value replaces a non-empty stored value.
+ *
+ * Known refresh regression: this overwrites a manual legacy description,
+ * lineup, or price on the next scrape that has its own value. Do not use it
+ * for description_de or description_en. A fill-empty change for description,
+ * lineup, and price is proposed separately and is not applied here.
+ */
 function preferScraped<T>(scraped: T, existing: T | null | undefined): T {
   if (!isBlankScrapedValue(scraped)) return scraped;
   if (isBlankScrapedValue(existing)) return scraped;
   return existing as T;
+}
+
+/** Keep a stored language column. A translation is used only when it is empty. */
+export function fillEmptyLanguageColumns(
+  existing: { description_de?: string | null; description_en?: string | null } | undefined,
+  translated: DescriptionLanguageColumns | null | undefined,
+): DescriptionLanguageColumns {
+  const keep = (
+    current: string | null | undefined,
+    incoming: string | null | undefined,
+  ): string | null => {
+    if (!isBlankScrapedValue(current)) return (current as string).trim();
+    if (!isBlankScrapedValue(incoming)) return (incoming as string).trim();
+    return null;
+  };
+
+  return {
+    description_de: keep(existing?.description_de, translated?.description_de),
+    description_en: keep(existing?.description_en, translated?.description_en),
+  };
 }
 
 function preferImage(
@@ -129,11 +161,14 @@ function mergeRawData(
  * an earlier scrape). A real scraped value still wins, including a flyer that
  * replaces a favicon. New drafts are unchanged: blank fields stay null.
  * `is_promoted` is not a draft column and is never a top-level field here.
+ * `description_de` and `description_en` are fill-empty only: a translation
+ * passed in the fourth argument never replaces a non-empty stored column.
  */
 export function buildDraftRow(
   source: ScrapeSource,
   event: ScrapedEvent,
   existing: ExistingDraftRow | undefined,
+  translated?: DescriptionLanguageColumns | null,
 ) {
   const enriched = enrichEventText(event.description);
   const explicitLineup = normalizeLineupNames(event.lineup ?? []);
@@ -142,6 +177,7 @@ export function buildDraftRow(
   const eventDate = preferScraped(event.event_date, existing?.event_date ?? null);
   const title = preferScraped(event.title, existing?.title ?? null);
   const description = preferScraped(enriched.description, existing?.description ?? null);
+  const languages = fillEmptyLanguageColumns(existing, translated);
   const genres = preferScraped<string[]>(
     normalizeEventGenres(event.genres),
     stringList(existing?.genres),
@@ -163,6 +199,8 @@ export function buildDraftRow(
     sold_out: soldOut.soldOut,
     genres,
     description,
+    description_de: languages.description_de,
+    description_en: languages.description_en,
     lineup,
     ticket_url: preferScraped(event.ticket_url, existing?.ticket_url ?? null),
     image_url: preferImage(event.image_url, existing?.image_url),
@@ -181,4 +219,241 @@ export function buildDraftRow(
       ...(soldOut.preserveManual ? { sold_out_manual: true } : {}),
     }),
   };
+}
+
+const DEEPL_TRANSLATE_URL = "https://api-free.deepl.com/v2/translate";
+
+export type TranslationRun = {
+  cache: Map<string, Promise<DescriptionLanguageColumns | null>>;
+  missingKeyLogged: boolean;
+  quotaExhausted: boolean;
+  quotaLogged: boolean;
+  authFailed: boolean;
+  authLogged: boolean;
+  otherLogged: boolean;
+};
+
+export type TranslateTextOptions = {
+  /** Pass "" to simulate a missing key even when the environment has one. */
+  apiKey?: string | null;
+  fetchImpl?: typeof fetch;
+  run?: TranslationRun;
+};
+
+export function createTranslationRun(): TranslationRun {
+  return {
+    cache: new Map(),
+    missingKeyLogged: false,
+    quotaExhausted: false,
+    quotaLogged: false,
+    authFailed: false,
+    authLogged: false,
+    otherLogged: false,
+  };
+}
+
+let activeRun = createTranslationRun();
+
+/** One scrape process shares a cache and a quota stop. */
+export function resetTranslationRun(): TranslationRun {
+  activeRun = createTranslationRun();
+  return activeRun;
+}
+
+function resolveApiKey(options?: TranslateTextOptions): string {
+  if (options && options.apiKey !== undefined) return (options.apiKey ?? "").trim();
+  return (process.env.DEEPL_API_KEY ?? "").trim();
+}
+
+function scrubSecret(message: string, apiKey: string): string {
+  if (!apiKey) return message;
+  return message.split(apiKey).join("[redacted]");
+}
+
+type DeepLCall =
+  | { ok: true; text: string; detected: string }
+  | { ok: false; status: number; message: string };
+
+function languageFamily(code: string): "de" | "en" | "other" {
+  const upper = code.trim().toUpperCase();
+  if (upper === "DE" || upper.startsWith("DE-")) return "de";
+  if (upper === "EN" || upper.startsWith("EN-")) return "en";
+  return "other";
+}
+
+function noteDeepLFailure(
+  run: TranslationRun,
+  status: number,
+  message: string,
+  apiKey: string,
+): void {
+  const scrubbed = scrubSecret(message, apiKey).replace(/\s+/g, " ").trim().slice(0, 180);
+  const quota = status === 456 || /quota|character limit/i.test(scrubbed);
+  if (quota) {
+    run.quotaExhausted = true;
+    if (!run.quotaLogged) {
+      run.quotaLogged = true;
+      console.warn(
+        "DeepL quota is exhausted; skipping description translation for the rest of this run.",
+      );
+    }
+    return;
+  }
+  if (status === 401 || status === 403) {
+    run.authFailed = true;
+    if (!run.authLogged) {
+      run.authLogged = true;
+      const detail = scrubbed ? ` ${scrubbed}` : "";
+      console.warn(
+        `DeepL rejected the API key or endpoint (HTTP ${status}${detail}); skipping description translation.`,
+      );
+    }
+    return;
+  }
+  if (!run.otherLogged) {
+    run.otherLogged = true;
+    const detail = scrubbed ? ` (${scrubbed})` : "";
+    console.warn(
+      status
+        ? `DeepL returned HTTP ${status}${detail}; description translation will keep trying other texts.`
+        : `DeepL request failed${detail}; description translation will keep trying other texts.`,
+    );
+  }
+}
+
+async function callDeepL(
+  text: string,
+  targetLang: "DE" | "EN-GB",
+  apiKey: string,
+  fetchImpl: typeof fetch,
+): Promise<DeepLCall> {
+  try {
+    const response = await fetchImpl(DEEPL_TRANSLATE_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `DeepL-Auth-Key ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ text: [text], target_lang: targetLang }),
+    });
+    const raw = await response.text();
+    let message = raw.slice(0, 300);
+    let parsed: {
+      message?: string;
+      translations?: { text?: string; detected_source_language?: string }[];
+    } | null = null;
+    try {
+      parsed = JSON.parse(raw) as NonNullable<typeof parsed>;
+      if (typeof parsed.message === "string") message = parsed.message;
+    } catch {
+      parsed = null;
+    }
+    if (!response.ok) {
+      return { ok: false, status: response.status, message };
+    }
+    const first = parsed?.translations?.[0];
+    const translated = first?.text?.trim() ?? "";
+    const detected = first?.detected_source_language?.trim() ?? "";
+    if (!translated || !detected) {
+      return { ok: false, status: response.status, message: "DeepL response had no translation" };
+    }
+    return { ok: true, text: translated, detected };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "request failed";
+    return { ok: false, status: 0, message };
+  }
+}
+
+async function translateUncached(
+  source: string,
+  apiKey: string,
+  run: TranslationRun,
+  fetchImpl: typeof fetch,
+): Promise<DescriptionLanguageColumns | null> {
+  const english = await callDeepL(source, "EN-GB", apiKey, fetchImpl);
+  if (!english.ok) {
+    noteDeepLFailure(run, english.status, english.message, apiKey);
+    return null;
+  }
+
+  const family = languageFamily(english.detected);
+  if (family === "de") {
+    return { description_de: source, description_en: english.text };
+  }
+
+  const german = await callDeepL(source, "DE", apiKey, fetchImpl);
+  if (!german.ok) {
+    noteDeepLFailure(run, german.status, german.message, apiKey);
+    if (family === "en") {
+      return { description_de: null, description_en: source };
+    }
+    return { description_de: null, description_en: english.text };
+  }
+
+  if (family === "en") {
+    return { description_de: german.text, description_en: source };
+  }
+  return { description_de: german.text, description_en: english.text };
+}
+
+/**
+ * Translate one description with DeepL (api-free.deepl.com).
+ * The source language is detected. That text is stored on its language column
+ * and the other column receives the translation. English targets EN-GB.
+ * Identical texts in one run share one request. A missing key or an exhausted
+ * quota skips the call and returns null. The key is never logged.
+ */
+export async function translateText(
+  text: string,
+  options?: TranslateTextOptions,
+): Promise<DescriptionLanguageColumns | null> {
+  const source = text.trim();
+  if (!source) return null;
+
+  const run = options?.run ?? activeRun;
+  if (run.quotaExhausted || run.authFailed) return null;
+
+  const apiKey = resolveApiKey(options);
+  if (!apiKey) {
+    if (!run.missingKeyLogged) {
+      run.missingKeyLogged = true;
+      console.warn("DEEPL_API_KEY is not set; skipping description translation.");
+    }
+    return null;
+  }
+
+  const cached = run.cache.get(source);
+  if (cached) return cached;
+
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  const pending = translateUncached(source, apiKey, run, fetchImpl).then((result) => {
+    if (result == null && !run.quotaExhausted && !run.authFailed) {
+      run.cache.delete(source);
+    }
+    return result;
+  });
+  run.cache.set(source, pending);
+  return pending;
+}
+
+/**
+ * Translate the description that will be stored, unless both language columns
+ * already have text. Callers still pass the result through fill-empty.
+ */
+export async function translateStoredDescription(
+  event: ScrapedEvent,
+  existing: ExistingDraftRow | undefined,
+  options?: TranslateTextOptions,
+): Promise<DescriptionLanguageColumns | null> {
+  if (
+    !isBlankScrapedValue(existing?.description_de) &&
+    !isBlankScrapedValue(existing?.description_en)
+  ) {
+    return null;
+  }
+
+  const enriched = enrichEventText(event.description);
+  const description = preferScraped(enriched.description, existing?.description ?? null);
+  if (typeof description !== "string" || isBlankScrapedValue(description)) return null;
+  return translateText(description, options);
 }

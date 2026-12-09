@@ -4,6 +4,7 @@ import type {
   DraftEventFormData,
   Venue,
 } from '../../types/database';
+import { inferDescriptionSourceLang } from '../../lib/draftEventForm';
 import { formatLineupArray } from '../../lib/lineup';
 import { formatPrice } from '../../utils/format';
 import { useEventDjSelection } from '../../hooks/useEventDjSelection';
@@ -22,6 +23,9 @@ function toFormData(event: DraftEvent, isPromoted: boolean): DraftEventFormData 
     sold_out: event.sold_out === true,
     genres: event.genres ?? [],
     description: event.description ?? '',
+    description_de: event.description_de ?? '',
+    description_en: event.description_en ?? '',
+    description_source_lang: inferDescriptionSourceLang(event),
     lineup: formatLineupArray(event.lineup),
     image_url: event.image_url ?? '',
     ticket_url: event.ticket_url ?? '',

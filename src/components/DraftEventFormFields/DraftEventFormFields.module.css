@@ -102,3 +102,29 @@
   color: #ff8f8f;
   line-height: 1.35;
 }
+
+.translateRow {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.35rem;
+}
+
+.translateBtn {
+  padding: 0.45rem 0.75rem;
+  border-radius: 8px;
+  border: 1px solid rgba(0, 240, 208, 0.45);
+  background: rgba(0, 240, 208, 0.12);
+  color: #fff;
+  cursor: pointer;
+  font-size: 0.8rem;
+}
+
+.translateBtn:hover:not(:disabled) {
+  background: rgba(0, 240, 208, 0.22);
+}
+
+.translateBtn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

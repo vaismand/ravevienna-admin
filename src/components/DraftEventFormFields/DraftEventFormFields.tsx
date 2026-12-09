@@ -1,5 +1,12 @@
+import { useEffect, useRef, useState } from 'react';
 import type { DraftEventFormData, EventSource, Venue } from '../../types/database';
+import { withDescriptionField } from '../../lib/draftEventForm';
 import { isTicketSwapUrl, ticketSwapUrlError } from '../../lib/ticketswapUrl';
+import {
+  applyTranslation,
+  translateDescriptionText,
+  translationTarget,
+} from '../../lib/translateDescription';
 import { GenreMultiSelect } from '../GenreMultiSelect/GenreMultiSelect';
 import { PromotedControl } from '../PromotedControl/PromotedControl';
 import styles from './DraftEventFormFields.module.css';
@@ -37,6 +44,48 @@ export function DraftEventFormFields({
   const ticketswapHref = isTicketSwapUrl(form.ticketswap_url)
     ? form.ticketswap_url.trim()
     : null;
+  const formRef = useRef(form);
+  useEffect(() => {
+    formRef.current = form;
+  }, [form]);
+  const [translating, setTranslating] = useState(false);
+  const [translateError, setTranslateError] = useState<string | null>(null);
+
+  const handleTranslate = async () => {
+    setTranslateError(null);
+    const request = translationTarget(
+      formRef.current.description_de,
+      formRef.current.description_en,
+    );
+    if (!request.ok) {
+      setTranslateError(request.message);
+      return;
+    }
+
+    setTranslating(true);
+    try {
+      const translated = await translateDescriptionText({
+        text: request.text,
+        sourceLang: request.sourceLang,
+        targetLang: request.targetLang,
+      });
+      const applied = applyTranslation(
+        formRef.current,
+        request.sourceLang,
+        request.targetLang,
+        translated,
+      );
+      if ('error' in applied) {
+        setTranslateError(applied.error);
+        return;
+      }
+      onChange(applied.form);
+    } catch (err) {
+      setTranslateError(err instanceof Error ? err.message : 'Could not translate.');
+    } finally {
+      setTranslating(false);
+    }
+  };
 
   return (
     <div className={styles.form}>
@@ -148,14 +197,46 @@ export function DraftEventFormFields({
       </div>
 
       <label className={styles.field}>
-        <span className={styles.label}>Description</span>
+        <span className={styles.label}>Description (German)</span>
         <textarea
           className={`${styles.input} ${styles.textarea}`}
           rows={4}
-          value={form.description}
-          onChange={(e) => update('description', e.target.value)}
+          value={form.description_de}
+          onChange={(e) => {
+            setTranslateError(null);
+            onChange(withDescriptionField(form, 'de', e.target.value));
+          }}
         />
       </label>
+
+      <label className={styles.field}>
+        <span className={styles.label}>Description (English)</span>
+        <textarea
+          className={`${styles.input} ${styles.textarea}`}
+          rows={4}
+          value={form.description_en}
+          onChange={(e) => {
+            setTranslateError(null);
+            onChange(withDescriptionField(form, 'en', e.target.value));
+          }}
+        />
+      </label>
+
+      <div className={styles.translateRow}>
+        <button
+          type="button"
+          className={styles.translateBtn}
+          onClick={() => void handleTranslate()}
+          disabled={translating}
+          aria-busy={translating}
+        >
+          {translating ? 'Translating…' : 'Translate'}
+        </button>
+        <span className={translateError ? styles.fieldError : styles.hint}>
+          {translateError ??
+            'Fills whichever language is empty, using the other one. Text that is already there is left as it is.'}
+        </span>
+      </div>
 
       <label className={styles.field}>
         <span className={styles.label}>Lineup</span>

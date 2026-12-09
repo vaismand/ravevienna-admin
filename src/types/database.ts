@@ -43,6 +43,9 @@ export interface DraftEvent {
   sold_out: boolean;
   genres: string[] | null;
   description: string | null;
+  /** Nullable bilingual copy. Legacy `description` stays beside these. */
+  description_de?: string | null;
+  description_en?: string | null;
   lineup: string[] | null;
   ticket_url: string | null;
   ticketswap_url?: string | null;
@@ -71,6 +74,9 @@ export interface Event {
   sold_out?: boolean;
   genres: string[] | null;
   description: string | null;
+  /** Nullable bilingual copy. Legacy `description` stays beside these. */
+  description_de?: string | null;
+  description_en?: string | null;
   lineup?: string[] | null;
   ticket_url: string | null;
   ticketswap_url?: string | null;
@@ -88,6 +94,9 @@ export interface Event {
   updated_at?: string;
 }
 
+/** Language the admin wrote in. Not a database column. */
+export type DescriptionSourceLang = 'de' | 'en';
+
 export interface DraftEventFormData {
   title: string;
   venue_id: string | null;
@@ -96,7 +105,11 @@ export interface DraftEventFormData {
   price: string;
   sold_out: boolean;
   genres: string[];
+  /** Legacy description. Kept on save when it already has text. */
   description: string;
+  description_de: string;
+  description_en: string;
+  description_source_lang: DescriptionSourceLang | null;
   lineup: string;
   image_url: string;
   ticket_url: string;

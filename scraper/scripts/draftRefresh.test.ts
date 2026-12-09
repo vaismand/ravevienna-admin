@@ -3,6 +3,9 @@ import { describe, it } from "node:test";
 
 import {
   buildDraftRow,
+  createTranslationRun,
+  translateStoredDescription,
+  translateText,
   type ExistingDraftRow,
 } from "./draftRefresh.ts";
 import type { ScrapedEvent, ScrapeSource } from "./scrapers/types.ts";
@@ -279,5 +282,257 @@ describe("pending draft refresh", () => {
 
     assert.equal("is_promoted" in row, false);
     assert.equal(row.raw_data.is_promoted, true);
+  });
+
+  it("fills empty language columns and does not overwrite a stored translation", () => {
+    const kept = buildDraftRow(
+      source,
+      scraped({ description: "Neue Beschreibung vom Scraper." }),
+      existing({
+        description_de: "Manuell auf Deutsch",
+        description_en: "Manual English",
+      }),
+      {
+        description_de: "Neue Beschreibung vom Scraper.",
+        description_en: "New scraper copy",
+      },
+    );
+    assert.equal(kept.description_de, "Manuell auf Deutsch");
+    assert.equal(kept.description_en, "Manual English");
+
+    const filled = buildDraftRow(
+      source,
+      scraped({ description: "Neue Beschreibung vom Scraper." }),
+      existing({ description_de: "   ", description_en: null }),
+      {
+        description_de: "Neue Beschreibung vom Scraper.",
+        description_en: "New scraper copy",
+      },
+    );
+    assert.equal(filled.description_de, "Neue Beschreibung vom Scraper.");
+    assert.equal(filled.description_en, "New scraper copy");
+  });
+
+  it("keeps stored language columns when no translation is passed", () => {
+    const row = buildDraftRow(
+      source,
+      scraped({ description: "Scraped again" }),
+      existing({
+        description_de: "Schon da",
+        description_en: "",
+      }),
+    );
+    assert.equal(row.description_de, "Schon da");
+    assert.equal(row.description_en, null);
+  });
+
+  it("still overwrites a non-empty description, lineup, and price (known refresh regression)", () => {
+    const row = buildDraftRow(
+      source,
+      scraped({
+        description: "Scraped again",
+        lineup: ["New DJ"],
+        price: 22,
+      }),
+      existing({
+        description: "Manual description",
+        lineup: ["Manual DJ"],
+        price: 14,
+      }),
+    );
+
+    assert.equal(row.description, "Scraped again");
+    assert.deepEqual(row.lineup, ["New DJ"]);
+    assert.equal(row.price, 22);
+  });
+});
+
+function deeplResponse(detected: string, text: string, status = 200): Response {
+  return new Response(
+    JSON.stringify({
+      translations: [{ detected_source_language: detected, text }],
+    }),
+    { status, headers: { "content-type": "application/json" } },
+  );
+}
+
+describe("translateText", () => {
+  it("stores German source text and an EN-GB translation", async () => {
+    const calls: { url: string; target: string; auth: string | null; sourceLang: unknown }[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const body = JSON.parse(String(init?.body)) as {
+        text: string[];
+        target_lang: string;
+        source_lang?: string;
+      };
+      calls.push({
+        url: String(input),
+        target: body.target_lang,
+        auth: new Headers(init?.headers).get("Authorization"),
+        sourceLang: body.source_lang,
+      });
+      assert.equal(body.text[0], "Nacht im Club");
+      return deeplResponse("DE", "Night at the club");
+    };
+
+    const result = await translateText("Nacht im Club", {
+      apiKey: "super-secret-key",
+      fetchImpl,
+      run: createTranslationRun(),
+    });
+
+    assert.equal(result?.description_de, "Nacht im Club");
+    assert.equal(result?.description_en, "Night at the club");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.url, "https://api-free.deepl.com/v2/translate");
+    assert.equal(calls[0]?.target, "EN-GB");
+    assert.equal(calls[0]?.sourceLang, undefined);
+    assert.equal(calls[0]?.auth, "DeepL-Auth-Key super-secret-key");
+  });
+
+  it("keeps English source text and translates it into German", async () => {
+    const targets: string[] = [];
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as { target_lang: string };
+      targets.push(body.target_lang);
+      if (body.target_lang === "EN-GB") return deeplResponse("EN", "Night at the club");
+      return deeplResponse("EN", "Nacht im Club");
+    };
+
+    const result = await translateText("Night at the club", {
+      apiKey: "super-secret-key",
+      fetchImpl,
+      run: createTranslationRun(),
+    });
+
+    assert.deepEqual(targets, ["EN-GB", "DE"]);
+    assert.equal(result?.description_en, "Night at the club");
+    assert.equal(result?.description_de, "Nacht im Club");
+  });
+
+  it("translates a third language into both columns and does not store it as German or English", async () => {
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as { target_lang: string };
+      if (body.target_lang === "EN-GB") return deeplResponse("FR", "Night at the club");
+      return deeplResponse("FR", "Nacht im Club");
+    };
+
+    const result = await translateText("Nuit au club", {
+      apiKey: "k",
+      fetchImpl,
+      run: createTranslationRun(),
+    });
+
+    assert.equal(result?.description_de, "Nacht im Club");
+    assert.equal(result?.description_en, "Night at the club");
+  });
+
+  it("dedupes identical texts in one run", async () => {
+    let calls = 0;
+    const fetchImpl: typeof fetch = async () => {
+      calls += 1;
+      return deeplResponse("DE", "Night at the club");
+    };
+    const run = createTranslationRun();
+    const first = await translateText("  Nacht im Club  ", { apiKey: "k", fetchImpl, run });
+    const second = await translateText("Nacht im Club", { apiKey: "k", fetchImpl, run });
+    assert.equal(calls, 1);
+    assert.equal(first?.description_en, "Night at the club");
+    assert.equal(second?.description_en, "Night at the club");
+  });
+
+  it("skips without calling DeepL when the key is missing", async () => {
+    let calls = 0;
+    const warnings: string[] = [];
+    const original = console.warn;
+    console.warn = (message?: unknown) => {
+      warnings.push(String(message));
+    };
+    try {
+      const run = createTranslationRun();
+      const fetchImpl: typeof fetch = async () => {
+        calls += 1;
+        return deeplResponse("DE", "Night");
+      };
+      const first = await translateText("Nacht", { apiKey: "", fetchImpl, run });
+      const second = await translateText("Noch eine Nacht", { apiKey: "  ", fetchImpl, run });
+      assert.equal(first, null);
+      assert.equal(second, null);
+      assert.equal(calls, 0);
+      assert.equal(warnings.length, 1);
+      assert.match(warnings[0] ?? "", /DEEPL_API_KEY is not set/);
+    } finally {
+      console.warn = original;
+    }
+  });
+
+  it("stops the rest of the run when the quota is exhausted and does not log the key", async () => {
+    let calls = 0;
+    const warnings: string[] = [];
+    const original = console.warn;
+    console.warn = (message?: unknown) => {
+      warnings.push(String(message));
+    };
+    const apiKey = "super-secret-key";
+    try {
+      const run = createTranslationRun();
+      const fetchImpl: typeof fetch = async () => {
+        calls += 1;
+        if (calls === 1) {
+          return new Response(JSON.stringify({ message: `Quota exceeded for ${apiKey}` }), {
+            status: 456,
+          });
+        }
+        throw new Error(`should not be called with ${apiKey}`);
+      };
+      const first = await translateText("One night", { apiKey, fetchImpl, run });
+      const second = await translateText("Another night", { apiKey, fetchImpl, run });
+      assert.equal(first, null);
+      assert.equal(second, null);
+      assert.equal(calls, 1);
+      assert.equal(warnings.length, 1);
+      assert.match(warnings[0] ?? "", /quota is exhausted/);
+      assert.equal(warnings.some((line) => line.includes(apiKey)), false);
+    } finally {
+      console.warn = original;
+    }
+  });
+
+  it("scrubs the key from a logged request failure", async () => {
+    const warnings: string[] = [];
+    const original = console.warn;
+    console.warn = (message?: unknown) => {
+      warnings.push(String(message));
+    };
+    const apiKey = "super-secret-key";
+    try {
+      await translateText("Nacht", {
+        apiKey,
+        run: createTranslationRun(),
+        fetchImpl: async () => {
+          throw new Error(`connect failed for ${apiKey}`);
+        },
+      });
+      assert.equal(warnings.length, 1);
+      assert.match(warnings[0] ?? "", /\[redacted\]/);
+      assert.equal(warnings[0]?.includes(apiKey), false);
+    } finally {
+      console.warn = original;
+    }
+  });
+
+  it("does not call DeepL when both language columns are already filled", async () => {
+    let calls = 0;
+    const fetchImpl: typeof fetch = async () => {
+      calls += 1;
+      return deeplResponse("DE", "Night");
+    };
+    const result = await translateStoredDescription(
+      scraped({ description: "Club night at Das Werk." }),
+      existing({ description_de: "Deutsch", description_en: "English" }),
+      { apiKey: "k", fetchImpl, run: createTranslationRun() },
+    );
+    assert.equal(result, null);
+    assert.equal(calls, 0);
   });
 });
