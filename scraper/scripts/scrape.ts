@@ -8,11 +8,15 @@ import {
   buildDraftRow,
   EXISTING_DRAFT_COLUMNS,
   resetTranslationRun,
+  rowUpdatingExistingDraft,
   translateStoredDescription,
   venueIdForDraft,
   type ExistingDraftRow,
 } from "./draftRefresh.ts";
-import { isSameEvent, type EventIdentity } from "./scrapers/eventMatch.ts";
+import {
+  decideCrossSourceInsert,
+  type StoredEvent,
+} from "./scrapers/eventMatch.ts";
 import { planPublishedSoldOutUpdate } from "./soldOutSync.ts";
 import { runSourcesIsolated } from "./scrapeRun.ts";
 import { scrapers } from "./scrapers";
@@ -74,10 +78,7 @@ function isPastEventDate(eventDate: string | null): boolean {
   return isPastViennaDate(eventDate);
 }
 
-type KnownEvent = EventIdentity & {
-  source_id: string | null;
-  external_id: string | null;
-};
+type KnownEvent = StoredEvent;
 
 const DRY_RUN_SOURCES: ScrapeSource[] = [
   { id: "dry-arena", name: "Arena Wien", url: "https://arena.wien", venue_id: "dry-arena" },
@@ -131,25 +132,14 @@ function eventIdentity(source: ScrapeSource, event: ScrapedEvent): KnownEvent {
     event_date: event.event_date,
     venue_id: venueIdForDraft(source, event),
     venue_name: venueName,
+    lineup: event.lineup ?? null,
     source_id: source.id,
     external_id: event.external_id,
+    kind: "draft",
+    status: "pending",
+    record_id: null,
+    sold_out: event.sold_out === true,
   };
-}
-
-function findCrossSourceDuplicate(
-  identity: KnownEvent,
-  known: KnownEvent[],
-): KnownEvent | null {
-  for (const other of known) {
-    if (
-      other.source_id === identity.source_id &&
-      other.external_id === identity.external_id
-    ) {
-      continue;
-    }
-    if (isSameEvent(identity, other)) return other;
-  }
-  return null;
 }
 
 function printDryRunEvent(action: string, source: ScrapeSource, event: ScrapedEvent) {
@@ -232,28 +222,80 @@ async function upsertDraftEvents(
   }
 
   const rowsToUpsert: ReturnType<typeof buildDraftRow>[] = [];
+  const rowsToFill: ReturnType<typeof buildDraftRow>[] = [];
   const soldOutPatches: SoldOutPatch[] = [];
   let skippedProtected = 0;
   let skippedAlreadyLive = 0;
   let skippedNonPending = 0;
   let keptManualSoldOut = 0;
   let skippedDuplicate = 0;
+  let filledExisting = 0;
 
   for (const event of upcomingEvents) {
     const identity = eventIdentity(source, event);
-    const duplicate =
-      source.name === "Resident Advisor"
-        ? findCrossSourceDuplicate(identity, options.known)
-        : null;
-    if (duplicate) {
+    const crossSource = decideCrossSourceInsert(source.name, identity, options.known);
+    if (crossSource.action !== "insert") {
       skippedDuplicate += 1;
+      options.known.push(identity);
+      if (crossSource.action === "skip") {
+        if (options.dryRun) {
+          printDryRunEvent(
+            `SKIP duplicate of "${crossSource.title}"`,
+            source,
+            event,
+          );
+        }
+        continue;
+      }
+
       if (options.dryRun) {
+        filledExisting += 1;
         printDryRunEvent(
-          `SKIP duplicate of "${duplicate.title}"`,
+          `FILL empty fields on "${crossSource.title}"`,
           source,
           event,
         );
+        continue;
       }
+
+      if (!supabase) continue;
+
+      const { data: matched, error: matchedError } = await supabase
+        .from("draft_events")
+        .select(`${EXISTING_DRAFT_COLUMNS}, venue_id, confidence`)
+        .eq("source_id", crossSource.sourceId)
+        .eq("external_id", crossSource.externalId)
+        .maybeSingle();
+
+      if (matchedError) {
+        throw new Error(
+          `Could not load matched draft ${crossSource.externalId}: ${matchedError.message}`,
+        );
+      }
+
+      const matchedRow = matched as
+        | (ExistingDraftRow & {
+            venue_id: string | null;
+            confidence: number | null;
+          })
+        | null;
+      if (!matchedRow || matchedRow.status !== "pending") continue;
+
+      const translated = await translateStoredDescription(event, matchedRow);
+      rowsToFill.push(
+        rowUpdatingExistingDraft(
+          source,
+          event,
+          matchedRow,
+          {
+            source_id: crossSource.sourceId,
+            venue_id: matchedRow.venue_id,
+            confidence: matchedRow.confidence,
+          },
+          translated,
+        ),
+      );
+      filledExisting += 1;
       continue;
     }
 
@@ -313,7 +355,7 @@ async function upsertDraftEvents(
 
   if (options.dryRun) {
     console.log(
-      `[dry-run] ${source.name}: ${rowsToUpsert.length} would write (past skipped ${skippedPast}, duplicate ${skippedDuplicate}, protected ${skippedProtected}, already live ${skippedAlreadyLive})`,
+      `[dry-run] ${source.name}: ${rowsToUpsert.length} would write, ${filledExisting} would fill (past skipped ${skippedPast}, duplicate ${skippedDuplicate}, protected ${skippedProtected}, already live ${skippedAlreadyLive})`,
     );
     return;
   }
@@ -352,9 +394,24 @@ async function upsertDraftEvents(
     }
   }
 
+  if (rowsToFill.length > 0) {
+    const { error: fillError } = await supabase
+      .from("draft_events")
+      .upsert(
+        rowsToFill.map((row) => withoutPromotedFlag(row)),
+        { onConflict: "source_id,external_id" },
+      );
+
+    if (fillError) {
+      throw new Error(
+        `Could not fill matched drafts from ${source.name}: ${fillError.message}`,
+      );
+    }
+  }
+
   if (rowsToUpsert.length === 0) {
     console.log(
-      `No draft changes for ${source.name} (protected ${skippedProtected}, already live ${skippedAlreadyLive}, other status ${skippedNonPending}, manual sold out kept ${keptManualSoldOut}, sold out updated ${soldOutPatches.length})`
+      `No draft changes for ${source.name} (filled ${filledExisting}, protected ${skippedProtected}, already live ${skippedAlreadyLive}, other status ${skippedNonPending}, manual sold out kept ${keptManualSoldOut}, sold out updated ${soldOutPatches.length})`
     );
     return;
   }
@@ -376,7 +433,7 @@ async function upsertDraftEvents(
   const updated = rowsToUpsert.length - inserted;
 
   console.log(
-    `Draft sync for ${source.name}: ${inserted} new, ${updated} pending updated (past skipped ${skippedPast}, duplicate ${skippedDuplicate}, protected ${skippedProtected}, already live ${skippedAlreadyLive}, other status ${skippedNonPending}, manual sold out kept ${keptManualSoldOut}, sold out updated ${soldOutPatches.length})`
+    `Draft sync for ${source.name}: ${inserted} new, ${updated} pending updated, ${filledExisting} matched drafts filled (past skipped ${skippedPast}, duplicate ${skippedDuplicate}, protected ${skippedProtected}, already live ${skippedAlreadyLive}, other status ${skippedNonPending}, manual sold out kept ${keptManualSoldOut}, sold out updated ${soldOutPatches.length})`
   );
 }
 
@@ -388,31 +445,54 @@ async function loadKnownEvents(
   const [drafts, events] = await Promise.all([
     supabase
       .from("draft_events")
-      .select("source_id, external_id, title, event_date, venue_id"),
-    supabase.from("events").select("source_id, external_id, title, event_date, venue_id"),
+      .select("id, source_id, external_id, title, event_date, venue_id, lineup, status, sold_out"),
+    supabase
+      .from("events")
+      .select("id, source_id, external_id, title, event_date, venue_id, lineup, sold_out"),
   ]);
 
   if (drafts.error) throw drafts.error;
   if (events.error) throw events.error;
 
-  const rows = [
-    ...((drafts.data ?? []) as Array<Record<string, unknown>>),
-    ...((events.data ?? []) as Array<Record<string, unknown>>),
-  ];
+  const draftRows = ((drafts.data ?? []) as Array<Record<string, unknown>>).map((row) =>
+    toStoredEvent(row, "draft", venueName),
+  );
+  const publishedRows = ((events.data ?? []) as Array<Record<string, unknown>>).map((row) =>
+    toStoredEvent(row, "published", venueName),
+  );
 
-  return rows
-    .filter((row) => !isPastEventDate(typeof row.event_date === "string" ? row.event_date : null))
-    .map((row) => {
-      const venueId = typeof row.venue_id === "string" ? row.venue_id : null;
-      return {
-        title: String(row.title ?? ""),
-        event_date: typeof row.event_date === "string" ? row.event_date : null,
-        venue_id: venueId,
-        venue_name: venueId ? (venueName.get(venueId) ?? null) : null,
-        source_id: typeof row.source_id === "string" ? row.source_id : null,
-        external_id: typeof row.external_id === "string" ? row.external_id : null,
-      };
-    });
+  return [...draftRows, ...publishedRows].filter(
+    (row) => !isPastEventDate(row.event_date),
+  );
+}
+
+function lineupFromRow(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  const names = value.filter(
+    (item): item is string => typeof item === "string" && item.trim().length > 0,
+  );
+  return names.length > 0 ? names : null;
+}
+
+function toStoredEvent(
+  row: Record<string, unknown>,
+  kind: "draft" | "published",
+  venueName: Map<string, string>,
+): KnownEvent {
+  const venueId = typeof row.venue_id === "string" ? row.venue_id : null;
+  return {
+    title: String(row.title ?? ""),
+    event_date: typeof row.event_date === "string" ? row.event_date : null,
+    venue_id: venueId,
+    venue_name: venueId ? (venueName.get(venueId) ?? null) : null,
+    lineup: lineupFromRow(row.lineup),
+    source_id: typeof row.source_id === "string" ? row.source_id : null,
+    external_id: typeof row.external_id === "string" ? row.external_id : null,
+    kind,
+    status: kind === "draft" && typeof row.status === "string" ? row.status : null,
+    record_id: typeof row.id === "string" ? row.id : null,
+    sold_out: row.sold_out === true,
+  };
 }
 
 async function main() {

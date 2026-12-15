@@ -19,7 +19,7 @@ import {
   htmlToStructuredText,
   normalizeLineupNames,
 } from "./lineup.ts";
-import { chooseLoftImage, loftLineupText } from "./theLoft.ts";
+import { chooseLoftImage, loftLineupText, parseLoftDetailHtml, parseLoftListings } from "./theLoft.ts";
 import { parseRaEventListings } from "./raParse.ts";
 import { parseSassLineupHtml } from "./sass.ts";
 
@@ -249,6 +249,70 @@ describe("The Loft fixture", () => {
     );
     assert.equal(isPastViennaDate("2020-01-01", "2026-11-16"), true);
     assert.equal(isPastViennaDate("2026-11-16", "2026-11-16"), false);
+  });
+
+  it("reads Bricks program cards, including Busy Action on 15 Jan 2027", () => {
+    const listings = parseLoftListings(fixture("loft-program.html"));
+    const busy = listings.find((event) => event.eventUrl?.includes("/event/busy-action/"));
+
+    assert.ok(busy);
+    assert.equal(busy?.title, "Busy-Action");
+    assert.equal(busy?.date, "2027-01-15");
+    assert.equal(busy?.startTime, "23:00:00");
+    assert.equal(busy?.priceText, "€ 10/15");
+    assert.equal(busy?.floor, "Unten");
+    assert.equal(
+      listings.some((event) => event.eventUrl === "https://www.theloft.at/event/hiz-ya-wiz/"),
+      true,
+    );
+  });
+
+  it("still reads the older Elementor box cards", () => {
+    const listings = parseLoftListings(`
+      <a href="https://www.theloft.at/event/sub-zero/">
+        <div class="box-wrap">
+          <div class="datum">20.11.2026</div>
+          <div class="open">23:00</div>
+          <div class="preis">Eintritt: € 12</div>
+          <div class="content-middle">SUB ZERO</div>
+          <div class="content-right">Unten</div>
+        </div>
+      </a>
+    `);
+    assert.equal(listings.length, 1);
+    assert.equal(listings[0]?.title, "SUB ZERO");
+    assert.equal(listings[0]?.date, "2026-11-20");
+    assert.equal(listings[0]?.startTime, "23:00:00");
+    assert.equal(listings[0]?.eventUrl, "https://www.theloft.at/event/sub-zero/");
+  });
+
+  it("reads a Bricks detail page whose JSON-LD type is Event", () => {
+    const detail = parseLoftDetailHtml(`
+      <html><head>
+        <meta property="og:image" content="https://www.theloft.at/wp-content/uploads/2026/11/busy.webp" />
+      </head><body>
+      <script type="application/ld+json">
+        {"@type":"Event","name":"Busy-Action","description":"HARDCORE ALL NIGHT","offers":{"@type":"Offer","price":"10","priceCurrency":"EUR","availability":"https://schema.org/InStock"}}
+      </script>
+      <main id="brx-content">
+        <h1>Busy-Action</h1>
+        <div class="brxe-text"><p>Line Up: Tellurian, Psycho Cat</p></div>
+        <p>HARDCORE ALL NIGHT</p>
+        <a class="brxe-button" href="https://theloft.stager.co/shop/default/events/1">Tickets</a>
+        <a class="brxe-button" href="https://www.facebook.com/events/1">FB-Eventlink</a>
+        <h2>Weitere Events</h2>
+        <a href="https://www.theloft.at/event/other/">Other</a>
+      </main>
+      </body></html>
+    `);
+
+    assert.equal(detail.title, "Busy-Action");
+    assert.match(detail.description, /HARDCORE ALL NIGHT/);
+    assert.match(detail.description, /Tellurian/);
+    assert.equal(detail.soldOut, false);
+    assert.equal(detail.ticketUrl, "https://theloft.stager.co/shop/default/events/1");
+    assert.equal(detail.image, "https://www.theloft.at/wp-content/uploads/2026/11/busy.webp");
+    assert.ok(detail.genres.includes("Hardcore"));
   });
 });
 

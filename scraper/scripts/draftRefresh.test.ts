@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import {
   buildDraftRow,
   createTranslationRun,
+  rowUpdatingExistingDraft,
   translateStoredDescription,
   translateText,
   type ExistingDraftRow,
@@ -161,8 +162,30 @@ describe("pending draft refresh", () => {
     assert.equal(row.image_url, "https://img.ra.co/synergy-flyer.jpg");
   });
 
-  it("updates fields the scrape actually filled in", () => {
-    const row = buildDraftRow(
+  it("fills empty fields and does not overwrite stored ones", () => {
+    const kept = buildDraftRow(
+      source,
+      scraped({
+        title: "Synergy (late show)",
+        price: 18,
+        start_time: "00:30:00",
+        genres: ["Hard Techno"],
+        description: "Lineup:\nDJ Three",
+        lineup: ["DJ One (live)", "DJ Two (SK)"],
+        ticket_url: "https://tickets.example/synergy-late",
+      }),
+      existing(),
+    );
+
+    assert.equal(kept.title, "Synergy");
+    assert.equal(kept.price, 14);
+    assert.equal(kept.start_time, "23:30:00");
+    assert.deepEqual(kept.genres, ["Techno", "Hard Techno"]);
+    assert.deepEqual(kept.lineup, ["DJ One", "DJ Two"]);
+    assert.equal(kept.ticket_url, "https://ra.co/events/synergy");
+    assert.equal(kept.description, "Filled from Resident Advisor.");
+
+    const filled = buildDraftRow(
       source,
       scraped({
         title: "Synergy (late show)",
@@ -171,26 +194,39 @@ describe("pending draft refresh", () => {
         genres: ["Hard Techno"],
         description: "Lineup:\nDJ Three",
         ticket_url: "https://tickets.example/synergy-late",
+        image_url: "https://cdn.daswerk.org/flyers/synergy.jpg",
       }),
-      existing(),
+      existing({
+        title: "   ",
+        price: null,
+        start_time: null,
+        genres: [],
+        description: null,
+        lineup: [],
+        ticket_url: null,
+        image_url: null,
+      }),
     );
 
-    assert.equal(row.title, "Synergy (late show)");
-    assert.equal(row.price, 18);
-    assert.equal(row.start_time, "00:30:00");
-    assert.deepEqual(row.genres, ["Hard Techno"]);
-    assert.deepEqual(row.lineup, ["DJ Three"]);
-    assert.equal(row.ticket_url, "https://tickets.example/synergy-late");
-    assert.match(row.description ?? "", /DJ Three/);
+    assert.equal(filled.title, "Synergy (late show)");
+    assert.equal(filled.price, 18);
+    assert.equal(filled.start_time, "00:30:00");
+    assert.deepEqual(filled.genres, ["Hard Techno"]);
+    assert.deepEqual(filled.lineup, ["DJ Three"]);
+    assert.equal(filled.ticket_url, "https://tickets.example/synergy-late");
+    assert.equal(filled.image_url, "https://cdn.daswerk.org/flyers/synergy.jpg");
   });
 
   it("stores a free price of 0 and does not treat it as missing", () => {
-    const written = buildDraftRow(
+    const created = buildDraftRow(source, scraped({ price: 0 }), undefined);
+    assert.equal(created.price, 0);
+
+    const filled = buildDraftRow(
       source,
       scraped({ price: 0 }),
-      existing({ price: 14 }),
+      existing({ price: null }),
     );
-    assert.equal(written.price, 0);
+    assert.equal(filled.price, 0);
 
     const kept = buildDraftRow(
       source,
@@ -198,6 +234,13 @@ describe("pending draft refresh", () => {
       existing({ price: 0 }),
     );
     assert.equal(kept.price, 0);
+
+    const notOverwritten = buildDraftRow(
+      source,
+      scraped({ price: 0 }),
+      existing({ price: 14 }),
+    );
+    assert.equal(notOverwritten.price, 14);
   });
 
   it("still stores nulls when the draft is new", () => {
@@ -326,7 +369,7 @@ describe("pending draft refresh", () => {
     assert.equal(row.description_en, null);
   });
 
-  it("still overwrites a non-empty description, lineup, and price (known refresh regression)", () => {
+  it("does not overwrite a stored description or price, and replaces a changed lineup", () => {
     const row = buildDraftRow(
       source,
       scraped({
@@ -341,9 +384,105 @@ describe("pending draft refresh", () => {
       }),
     );
 
-    assert.equal(row.description, "Scraped again");
+    assert.equal(row.description, "Manual description");
+    assert.equal(row.price, 14);
     assert.deepEqual(row.lineup, ["New DJ"]);
-    assert.equal(row.price, 22);
+  });
+
+  it("keeps a cleaned lineup when the scrape only adds set notes and country tags", () => {
+    const stored = ["[MAINFLOOR]", "ADAM VANDAL", "Rantom b2b SODA"];
+    const row = buildDraftRow(
+      source,
+      scraped({
+        lineup: [
+          "ADAM VANDAL (live)",
+          "ADAM VANDAL (hybrid)",
+          "ADAM VANDAL (FR)",
+          "Rantom b2b SODA (DJ set)",
+          "Rantom b2b SODA (SK)",
+        ],
+      }),
+      existing({ lineup: stored }),
+    );
+
+    assert.deepEqual(row.lineup, stored);
+  });
+
+  it("keeps a cleaned subset and replaces a lineup whose bill actually changed", () => {
+    const cleaned = buildDraftRow(
+      source,
+      scraped({
+        lineup: ["MALUGI (live)", "Support (SK)", "Closer (DJ set)"],
+      }),
+      existing({ lineup: ["MALUGI"] }),
+    );
+    assert.deepEqual(cleaned.lineup, ["MALUGI"]);
+
+    const changed = buildDraftRow(
+      source,
+      scraped({
+        lineup: ["MALUGI (live)", "NEW HEADLINER (FR)"],
+      }),
+      existing({ lineup: ["MALUGI", "OLD HEADLINER"] }),
+    );
+    assert.deepEqual(changed.lineup, ["MALUGI", "NEW HEADLINER"]);
+  });
+
+  it("does not turn sold_out back to false", () => {
+    const row = buildDraftRow(
+      source,
+      scraped({ sold_out: false }),
+      existing({ sold_out: true, raw_data: { source: "Das Werk" } }),
+    );
+    assert.equal(row.sold_out, true);
+
+    const marked = buildDraftRow(
+      source,
+      scraped({ sold_out: true }),
+      existing({ sold_out: false }),
+    );
+    assert.equal(marked.sold_out, true);
+  });
+
+  it("fills empty fields on the matched draft instead of creating a second source row", () => {
+    const club = existing({
+      external_id: "https://flucc.at/events/nachtschub",
+      title: "Gesindel der Nacht pres. Nachtschub - Last Dance of the year",
+      description: "Club copy",
+      lineup: ["DJ Clean"],
+      image_url: null,
+      price: null,
+    });
+    const row = rowUpdatingExistingDraft(
+      {
+        id: "source-ra",
+        name: "Resident Advisor",
+        url: "https://ra.co/events/at/vienna",
+        venue_id: "",
+      },
+      scraped({
+        title: "NACHTSCHUB - Last Dance of the Year",
+        external_id: "ra-2609486",
+        external_url: "https://ra.co/events/2609486",
+        image_url: "https://img.ra.co/nachtschub.jpg",
+        price: 16,
+        lineup: ["DJ Clean (live)", "Added (FR)"],
+        description: "RA blurb",
+      }),
+      club,
+      { source_id: "source-flucc", venue_id: "venue-flucc", confidence: 0.8 },
+    );
+
+    assert.equal(row.source_id, "source-flucc");
+    assert.equal(row.external_id, "https://flucc.at/events/nachtschub");
+    assert.equal(row.venue_id, "venue-flucc");
+    assert.equal(row.title, club.title);
+    assert.equal(row.description, "Club copy");
+    assert.deepEqual(row.lineup, ["DJ Clean"]);
+    assert.equal(row.image_url, "https://img.ra.co/nachtschub.jpg");
+    assert.equal(row.price, 16);
+    assert.equal(row.status, "pending");
+    assert.equal(row.confidence, 0.8);
   });
 });
 

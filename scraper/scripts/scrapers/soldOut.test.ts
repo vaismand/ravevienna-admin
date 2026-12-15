@@ -204,4 +204,32 @@ describe("published event sold_out", () => {
       null,
     );
   });
+
+  it("never downgrades sold_out from true to false", () => {
+    assert.equal(
+      planPublishedSoldOutUpdate({
+        eventId: "event-noisia",
+        scrapedSoldOut: false,
+        currentSoldOut: true,
+        draftRawData: { source: "Eventbrite" },
+      }),
+      null,
+    );
+    assert.deepEqual(
+      scrapedSoldOutForDraft({
+        scrapedSoldOut: false,
+        existingRawData: { source: "Eventbrite" },
+        existingSoldOut: true,
+      }),
+      { soldOut: true, preserveManual: false },
+    );
+    assert.deepEqual(
+      scrapedSoldOutForDraft({
+        scrapedSoldOut: true,
+        existingRawData: null,
+        existingSoldOut: false,
+      }),
+      { soldOut: true, preserveManual: false },
+    );
+  });
 });

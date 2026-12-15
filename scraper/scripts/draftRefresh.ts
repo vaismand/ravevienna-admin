@@ -73,17 +73,50 @@ export function isPlaceholderImageUrl(value: string): boolean {
 }
 
 /**
- * A non-empty scraped value replaces a non-empty stored value.
- *
- * Known refresh regression: this overwrites a manual legacy description,
- * lineup, or price on the next scrape that has its own value. Do not use it
- * for description_de or description_en. A fill-empty change for description,
- * lineup, and price is proposed separately and is not applied here.
+ * A scrape fills an empty stored field. A value that is already there stays,
+ * including a manual edit and an earlier scrape. Description language columns
+ * use the same rule in fillEmptyLanguageColumns.
  */
-function preferScraped<T>(scraped: T, existing: T | null | undefined): T {
-  if (!isBlankScrapedValue(scraped)) return scraped;
-  if (isBlankScrapedValue(existing)) return scraped;
-  return existing as T;
+function fillEmpty<T>(scraped: T, existing: T | null | undefined): T {
+  if (!isBlankScrapedValue(existing)) return existing as T;
+  return scraped;
+}
+
+function isFloorTag(name: string): boolean {
+  return name.startsWith("[") && name.endsWith("]");
+}
+
+function lineupArtistKeys(names: string[]): string[] {
+  const keys: string[] = [];
+  const seen = new Set<string>();
+  for (const name of normalizeLineupNames(names)) {
+    if (isFloorTag(name)) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    keys.push(key);
+  }
+  return keys;
+}
+
+/**
+ * Keep a stored lineup unless the official bill actually changed.
+ * "(live)", "(DJ set)", "(hybrid)", and country tags like "(FR)" are ignored.
+ * Floor tags stay in the stored row. "X b2b Y" stays one entry.
+ * A stored bill that is the same set, or a cleaned subset of the scrape, stays.
+ */
+export function lineupToStore(scraped: string[], existing: string[]): string[] {
+  if (existing.length === 0) return scraped;
+  if (scraped.length === 0) return existing;
+
+  const scrapedArtists = lineupArtistKeys(scraped);
+  const existingArtists = lineupArtistKeys(existing);
+  if (existingArtists.length === 0) return scraped;
+  if (scrapedArtists.length === 0) return existing;
+
+  const scrapedSet = new Set(scrapedArtists);
+  const storedIsCleanedVersion = existingArtists.every((name) => scrapedSet.has(name));
+  return storedIsCleanedVersion ? existing : scraped;
 }
 
 /** Keep a stored language column. A translation is used only when it is empty. */
@@ -138,6 +171,13 @@ function stringList(value: unknown): string[] {
   );
 }
 
+/** Derived labels rewritten every run. Everything else is fill-empty. */
+const REFRESHED_RAW_KEYS = new Set([
+  "edm_decision",
+  "edm_matches",
+  "extracted_lineup",
+]);
+
 function mergeRawData(
   existing: Record<string, unknown> | null | undefined,
   scraped: Record<string, unknown>,
@@ -146,6 +186,8 @@ function mergeRawData(
   const merged: Record<string, unknown> = { ...(existing ?? {}) };
 
   const apply = (key: string, value: unknown) => {
+    const refresh = REFRESHED_RAW_KEYS.has(key);
+    if (!refresh && !isBlankScrapedValue(merged[key])) return;
     if (isBlankScrapedValue(value) && !isBlankScrapedValue(merged[key])) return;
     merged[key] = value;
   };
@@ -156,13 +198,15 @@ function mergeRawData(
 }
 
 /**
- * Row for `draft_events` upsert. On a pending draft that already exists, a
- * blank scraped field keeps the stored value (manual edits, Resident Advisor,
- * an earlier scrape). A real scraped value still wins, including a flyer that
- * replaces a favicon. New drafts are unchanged: blank fields stay null.
+ * Row for `draft_events` upsert. On a pending draft that already exists, only
+ * empty fields are filled. A stored title, description, price, lineup, or
+ * other edit stays. The lineup is replaced only when the official bill
+ * changed (see lineupToStore). A real flyer still replaces a favicon.
+ * New drafts are unchanged: blank fields stay null.
  * `is_promoted` is not a draft column and is never a top-level field here.
  * `description_de` and `description_en` are fill-empty only: a translation
  * passed in the fourth argument never replaces a non-empty stored column.
+ * `sold_out` is never turned from true back to false.
  */
 export function buildDraftRow(
   source: ScrapeSource,
@@ -173,12 +217,12 @@ export function buildDraftRow(
   const enriched = enrichEventText(event.description);
   const explicitLineup = normalizeLineupNames(event.lineup ?? []);
   const scrapedLineup = explicitLineup.length > 0 ? explicitLineup : enriched.lineup;
-  const lineup = preferScraped(scrapedLineup, stringList(existing?.lineup));
-  const eventDate = preferScraped(event.event_date, existing?.event_date ?? null);
-  const title = preferScraped(event.title, existing?.title ?? null);
-  const description = preferScraped(enriched.description, existing?.description ?? null);
+  const lineup = lineupToStore(scrapedLineup, stringList(existing?.lineup));
+  const eventDate = fillEmpty(event.event_date, existing?.event_date ?? null);
+  const title = fillEmpty(event.title, existing?.title ?? null);
+  const description = fillEmpty(enriched.description, existing?.description ?? null);
   const languages = fillEmptyLanguageColumns(existing, translated);
-  const genres = preferScraped<string[]>(
+  const genres = fillEmpty<string[]>(
     normalizeEventGenres(event.genres),
     stringList(existing?.genres),
   );
@@ -194,17 +238,17 @@ export function buildDraftRow(
     venue_id: venueIdForDraft(source, event),
     title,
     event_date: eventDate,
-    start_time: preferScraped(event.start_time, existing?.start_time ?? null),
-    price: preferScraped<number | string | null>(event.price, existing?.price ?? null),
+    start_time: fillEmpty(event.start_time, existing?.start_time ?? null),
+    price: fillEmpty<number | string | null>(event.price, existing?.price ?? null),
     sold_out: soldOut.soldOut,
     genres,
     description,
     description_de: languages.description_de,
     description_en: languages.description_en,
     lineup,
-    ticket_url: preferScraped(event.ticket_url, existing?.ticket_url ?? null),
+    ticket_url: fillEmpty(event.ticket_url, existing?.ticket_url ?? null),
     image_url: preferImage(event.image_url, existing?.image_url),
-    external_url: preferScraped(event.external_url, existing?.external_url ?? null),
+    external_url: fillEmpty(event.external_url, existing?.external_url ?? null),
     external_id: event.external_id,
     status: draftStatusForEdmDecision(edm.decision),
     confidence: confidenceForEdmDecision(edm.decision, eventDate),
@@ -218,6 +262,34 @@ export function buildDraftRow(
       },
       ...(soldOut.preserveManual ? { sold_out_manual: true } : {}),
     }),
+  };
+}
+
+/**
+ * Write the scrape into a draft that already exists under another source,
+ * such as a club draft that Resident Advisor also listed. The stored
+ * source, external id, venue, and review status stay. Empty fields are filled
+ * by buildDraftRow.
+ */
+export function rowUpdatingExistingDraft(
+  source: ScrapeSource,
+  event: ScrapedEvent,
+  existing: ExistingDraftRow,
+  identity: {
+    source_id: string;
+    venue_id: string | null;
+    confidence?: number | null;
+  },
+  translated?: DescriptionLanguageColumns | null,
+) {
+  const row = buildDraftRow(source, event, existing, translated);
+  return {
+    ...row,
+    source_id: identity.source_id,
+    external_id: existing.external_id,
+    venue_id: identity.venue_id || row.venue_id,
+    status: existing.status,
+    confidence: identity.confidence ?? row.confidence,
   };
 }
 
@@ -453,7 +525,7 @@ export async function translateStoredDescription(
   }
 
   const enriched = enrichEventText(event.description);
-  const description = preferScraped(enriched.description, existing?.description ?? null);
+  const description = fillEmpty(enriched.description, existing?.description ?? null);
   if (typeof description !== "string" || isBlankScrapedValue(description)) return null;
   return translateText(description, options);
 }
