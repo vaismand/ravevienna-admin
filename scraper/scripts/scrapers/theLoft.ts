@@ -23,10 +23,12 @@ function absoluteUrl(path?: string | null) {
 }
 
 function parseLoftDate(dateText: string): string | null {
-  const match = dateText.match(/(\d{1,2})\.(\d{1,2})\.(\d{4})/);
+  const match = dateText.match(/(\d{1,2})\.(\d{1,2})\.(\d{2,4})/);
   if (!match) return null;
 
-  const [, day, month, year] = match;
+  const [, day, month, yearText] = match;
+  const yearNumber = Number(yearText);
+  const year = String(yearNumber < 100 ? 2000 + yearNumber : yearNumber);
 
   return `${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`;
 }
@@ -167,12 +169,12 @@ export function loftLineupText($: cheerio.CheerioAPI): string | null {
   const seen = new Set<string>();
   const candidates: string[] = [];
 
-  $(".elementor-widget-text-editor").each((_, el) => {
+  $(".elementor-widget-text-editor, .brxe-text, .brxe-text-basic").each((_, el) => {
     const raw = cleanText($(el).text()).trim();
-    const text = raw.replace(/^lineup\s*:\s*/i, "").trim();
+    const text = raw.replace(/^line[\s-]?up\s*:\s*/i, "").trim();
     if (!text) return;
 
-    const startsAsLineup = /^lineup\s*:/i.test(raw);
+    const startsAsLineup = /^line[\s-]?up\s*:/i.test(raw);
     const hasFloors = /\b(?:oben|unten|wohnzimmer)\s*:/i.test(text);
     if (!startsAsLineup && !hasFloors) return;
 
@@ -201,46 +203,190 @@ export function chooseLoftImage(
 }
 
 function extractEventLink($: cheerio.CheerioAPI) {
+  const links = $("#brx-content a, a.elementor-button")
+    .map((_, el) => ({
+      href: $(el).attr("href") || "",
+      text: cleanText($(el).text()).toLowerCase(),
+    }))
+    .get()
+    .filter((link) => link.href);
+
+  const ticket = links.find(
+    (link) =>
+      /\btickets?\b/.test(link.text) &&
+      !link.text.includes("eventlink") &&
+      !/facebook\.com/i.test(link.href),
+  );
+  if (ticket) return ticket.href;
+
+  const shopEventLink = links.find(
+    (link) => link.text.includes("eventlink") && !/facebook\.com/i.test(link.href),
+  );
+  if (shopEventLink) return shopEventLink.href;
+
+  return links.find((link) => link.text.includes("eventlink"))?.href || null;
+}
+
+type LoftJsonLd = {
+  name?: string;
+  description?: string;
+  image?: unknown;
+  offers?: unknown;
+};
+
+function jsonLdImage(image: unknown): string | null {
+  if (typeof image === "string") return image;
+  if (Array.isArray(image)) return jsonLdImage(image[0]);
+  if (image && typeof image === "object" && "url" in image) {
+    const url = (image as { url?: unknown }).url;
+    return typeof url === "string" ? url : null;
+  }
+  return null;
+}
+
+function readLoftJsonLd($: cheerio.CheerioAPI): LoftJsonLd | null {
+  const nodes: LoftJsonLd[] = [];
+
+  $("script[type='application/ld+json']").each((_, el) => {
+    try {
+      const parsed = JSON.parse($(el).text()) as unknown;
+      const list = Array.isArray(parsed) ? parsed : [parsed];
+      for (const item of list) {
+        if (!item || typeof item !== "object") continue;
+        const type = (item as { "@type"?: unknown })["@type"];
+        const types = Array.isArray(type) ? type : [type];
+        if (types.includes("MusicEvent") || types.includes("Event")) {
+          nodes.push(item as LoftJsonLd);
+        }
+      }
+    } catch {
+      // Ignore a broken block and keep looking.
+    }
+  });
+
   return (
-    $("a.elementor-button")
-      .filter((_, el) => cleanText($(el).text()).toLowerCase().includes("eventlink"))
-      .first()
-      .attr("href") || null
+    nodes.find((node) => {
+      const type = (node as { "@type"?: unknown })["@type"];
+      const types = Array.isArray(type) ? type : [type];
+      return types.includes("MusicEvent");
+    }) ??
+    nodes[0] ??
+    null
   );
 }
 
-async function scrapeLoftDetail(eventUrl: string) {
-  const { data: html } = await http.get(eventUrl);
-  const $ = cheerio.load(html);
+function bricksEventCopy($: cheerio.CheerioAPI): string {
+  const clone = $("#brx-content").clone();
+  clone.find("br").replaceWith(" ");
+  const main = clone.text();
+  if (!main.trim()) return "";
+  const beforeMoreEvents = main.split(/weitere events|house rules/i)[0] ?? main;
+  return cleanText(beforeMoreEvents);
+}
 
-  const jsonLd = $("script[type='application/ld+json']")
-    .map((_, el) => $(el).text())
+export type LoftListing = {
+  title: string;
+  date: string | null;
+  startTime: string | null;
+  priceText: string | null;
+  floor: string | null;
+  eventUrl: string | null;
+};
+
+function bricksPriceText(info: string, dateText: string): string | null {
+  const withoutDate = dateText ? info.replace(dateText, " ") : info;
+  const price = cleanText(withoutDate)
+    .replace(/\u00ad/g, "")
+    .replace(/^\d{1,2}:\d{2}\s*\|?\s*/i, "")
+    .replace(/^(?:eintritt|entry)\s*:\s*/i, "")
+    .trim();
+  return price || null;
+}
+
+function listingFromBricks($: cheerio.CheerioAPI, el: cheerio.Element): LoftListing {
+  const $el = $(el);
+  const link = $el.find("a[href]").first();
+  const dateText = cleanText($el.find(".datum").first().text());
+  const infoBlocks = $el
+    .find(".brxe-text-basic")
+    .map((_, node) => cleanText($(node).text()))
     .get()
-    .map((raw) => {
-      try {
-        return JSON.parse(raw);
-      } catch {
-        return null;
-      }
-    })
-    .find((item) => item?.["@type"] === "MusicEvent");
+    .filter(Boolean);
+  const info = infoBlocks[0] ?? "";
+  const floor =
+    infoBlocks.find((text) => text !== info && !/\d{1,2}:\d{2}/.test(text)) ?? null;
+
+  return {
+    title: cleanText(link.text()),
+    date: parseLoftDate(dateText || info),
+    startTime: parseLoftTime(info),
+    priceText: bricksPriceText(info, dateText),
+    floor,
+    eventUrl: absoluteUrl(link.attr("href")),
+  };
+}
+
+function listingFromBox($: cheerio.CheerioAPI, el: cheerio.Element): LoftListing {
+  const $link = $(el);
+  const $box = $link.find(".box-wrap").first();
+  const dateText = cleanText($box.find(".datum").text());
+
+  return {
+    title: cleanText($box.find(".content-middle").text()),
+    date: parseLoftDate(dateText),
+    startTime: parseLoftTime($box.find(".open").text()),
+    priceText: cleanText($box.find(".preis").text().replace("Eintritt:", "")) || null,
+    floor: cleanText($box.find(".content-right").text()) || null,
+    eventUrl: absoluteUrl($link.attr("href")),
+  };
+}
+
+/**
+ * Program cards. The current site is a Bricks loop (`.event-block`,
+ * `Fr. 15.1.27`). Older Elementor pages wrapped the same fields in
+ * `a > .box-wrap`.
+ */
+export function parseLoftListings(html: string): LoftListing[] {
+  const $ = cheerio.load(html);
+  const bricks = $(".event-block")
+    .map((_, el) => listingFromBricks($, el))
+    .get()
+    .filter((event) => event.eventUrl);
+  if (bricks.length > 0) return bricks;
+
+  return $("a:has(.box-wrap)")
+    .map((_, el) => listingFromBox($, el))
+    .get()
+    .filter((event) => event.eventUrl);
+}
+
+export function parseLoftDetailHtml(html: string) {
+  const $ = cheerio.load(html);
+  const jsonLd = readLoftJsonLd($);
 
   const title =
     cleanText(jsonLd?.name ?? "") ||
     cleanText($("h1.elementor-heading-title").first().text()) ||
+    cleanText($("h1").first().text()) ||
     cleanText(($("meta[property='og:title']").attr("content") ?? "").replace("@ The Loft", ""));
 
   const floorLineup = loftLineupText($);
-  const descriptionBody =
-    cleanText($(".party-inhalt").first().text()) ||
-    cleanText(jsonLd?.description ?? "") ||
-    cleanText($("meta[property='og:description']").attr("content") ?? "");
-  const description = [descriptionBody, floorLineup ? `Lineup:\n${floorLineup}` : ""]
+  const party = cleanText($(".party-inhalt").first().text());
+  const bricks = bricksEventCopy($);
+  const fromLd = cleanText(jsonLd?.description ?? "");
+  const og = cleanText($("meta[property='og:description']").attr("content") ?? "");
+  const descriptionBody = party || (bricks.length >= fromLd.length ? bricks : fromLd) || og;
+  const lineupAlreadyIncluded =
+    Boolean(floorLineup) && descriptionBody.toLowerCase().includes((floorLineup ?? "").toLowerCase());
+  const description = [
+    descriptionBody,
+    floorLineup && !lineupAlreadyIncluded ? `Lineup:\n${floorLineup}` : "",
+  ]
     .filter(Boolean)
     .join("\n\n");
 
   const image = chooseLoftImage(
-    absoluteUrl(typeof jsonLd?.image === "string" ? jsonLd.image : jsonLd?.image?.[0]),
+    absoluteUrl(jsonLdImage(jsonLd?.image)),
     absoluteUrl($("meta[property='og:image']").attr("content")),
     absoluteUrl(
       $(".elementor-widget-theme-post-featured-image img").first().attr("src"),
@@ -250,7 +396,7 @@ async function scrapeLoftDetail(eventUrl: string) {
   const tags = $("meta[property='article:tag']")
     .map((_, el) => $(el).attr("content"))
     .get()
-    .filter(Boolean);
+    .filter((tag): tag is string => Boolean(tag));
 
   const detailText = `${title} ${description} ${tags.join(" ")}`;
   const genres = guessGenres(detailText);
@@ -268,33 +414,16 @@ async function scrapeLoftDetail(eventUrl: string) {
   };
 }
 
+async function scrapeLoftDetail(eventUrl: string) {
+  const { data: html } = await http.get(eventUrl);
+  return parseLoftDetailHtml(String(html));
+}
+
 export async function scrapeTheLoft(source: ScrapeSource): Promise<ScrapedEvent[]> {
   const eventsUrl = source.url || DEFAULT_EVENTS_URL;
   const { data: html } = await http.get(eventsUrl);
-  const $ = cheerio.load(html);
 
-  const listingEvents = $("a:has(.box-wrap)")
-    .map((_, el) => {
-      const $link = $(el);
-      const $box = $link.find(".box-wrap").first();
-
-      const eventUrl = absoluteUrl($link.attr("href"));
-      const dateText = cleanText($box.find(".datum").text());
-      const startTime = parseLoftTime($box.find(".open").text());
-      const priceText = cleanText($box.find(".preis").text().replace("Eintritt:", ""));
-      const title = cleanText($box.find(".content-middle").text());
-      const floor = cleanText($box.find(".content-right").text());
-
-      return {
-        title,
-        date: parseLoftDate(dateText),
-        startTime,
-        priceText,
-        floor,
-        eventUrl,
-      };
-    })
-    .get()
+  const listingEvents = parseLoftListings(String(html))
     .filter((event) => event.eventUrl && event.date && event.startTime)
     .filter((event) => !isPastViennaDate(event.date));
 
